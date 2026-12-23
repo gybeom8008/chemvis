@@ -1,6 +1,6 @@
 # 인계서: 지금 상태와 남은 일
 
-고침: 2026-11-19 · [기획안 개요](README.md)
+고침: 2026-12-23 · [기획안 개요](README.md)
 
 chemvis를 이어서 만드는 세션이 가장 먼저 읽는 문서다. 세션 사이에는 대화 기록이 옮겨지지 않으므로, 지금 상태와 윤범님이 정한 것과 남은 일을 여기에 적는다. 일을 마칠 때 이 문서를 고친다.
 
@@ -29,9 +29,9 @@ chemvis를 이어서 만드는 세션이 가장 먼저 읽는 문서다. 세션 
 
 ### 1.2 반응 표현
 
-- 기본 그림은 전자쌍 방식이다(`pairs`, `look: 'clear'`). 대본은 `src/ui/viewer.ts`의 `compileOptions`(`clack: true` 포함)로 컴파일한다. 예전 그림(결합선과 굽은 화살표)은 주소에 `?style=lines`를 더하면 나오고, 비교 화면에서 견줄 방식으로도 고를 수 있다. 그래서 예전 그림의 코드는 지우지 않았다.
-- **2026-12-23에 기호와 움직임을 다시 고쳐 앱에 바로 넣었다**(윤범님: "프로젝트를 싹 개선해 봐. 특히 시각화 기호랑 애니메이션을 집중해서"). 내용과 남은 문제는 [depiction.md](depiction.md) 2.10절에 있다. 비교 화면 왼쪽이 바로 전 상태(`look: 'force'`, 2.9절)다. 윤범님은 결과를 아직 보지 않았다. 본 뒤의 말에 따라 비교 화면에서 고치고 앱에 옮긴다([CLAUDE.md](../../CLAUDE.md)).
-- 되돌리려면 이 변경을 넣은 커밋("Marks read at a glance…")을 `git revert`한다. 그림만 되돌려 보려면 `src/ui/viewer.ts`의 `compileOptions`에서 `clack`을 빼고 `drawn`의 `look`을 `'force'`로 바꾼다(범례는 새 그림 그대로 남는다).
+- 기본 그림은 전자쌍 방식이다(`pairs`, `look: 'clear'`). 대본은 `src/ui/viewer.ts`의 `compileOptions`(`clack: true`, `weight: true` 포함)로 컴파일한다. 예전 그림(결합선과 굽은 화살표)은 주소에 `?style=lines`를 더하면 나오고, 비교 화면에서 견줄 방식으로도 고를 수 있다. 그래서 예전 그림의 코드는 지우지 않았다.
+- **2026-12-23에 기호와 움직임을 다시 고쳐 앱에 바로 넣었다**(윤범님: "프로젝트를 싹 개선해 봐. 특히 시각화 기호랑 애니메이션을 집중해서"). 내용과 남은 문제는 [depiction.md](depiction.md) 2.10절에 있다. 같은 날 움직임을 한 번 더 고쳤다(윤범님: "사람들의 물리적 직관을 이용해 화학반응을 직관적으로 보여줄 수 있어야 돼"). 무거우면 덜 밀리고, 튕긴 것은 물에 걸려 멈추고, 둘레의 물은 밀려야 비켜선다(2.11절, `src/engine/body.ts`). 비교 화면 왼쪽이 그 직전 상태(`weight` 없음), 오른쪽이 지금 상태다. 윤범님은 두 결과를 아직 보지 않았다. 본 뒤의 말에 따라 비교 화면에서 고치고 앱에 옮긴다([CLAUDE.md](../../CLAUDE.md)).
+- 무게가 있는 움직임만 되돌리려면 `compileOptions`에서 `weight`를 뺀다. 12-23에 고친 것을 모두 되돌리려면 "Things have weight…"와 "Marks read at a glance…" 두 커밋을 차례로 `git revert`한다. 그림만 되돌려 보려면 `src/ui/viewer.ts`의 `compileOptions`에서 `clack`을 빼고 `drawn`의 `look`을 `'force'`로 바꾼다(범례는 새 그림 그대로 남는다).
 - 2.4–2.8절은 윤범님의 지적을 하나씩 반영해 온 기록이다.
 
 ### 1.3 내용
@@ -104,6 +104,7 @@ Node 22가 필요하다. 처음 한 번 `npm ci`를 실행한다.
 | `src/ui/pairs-key.ts`, `src/ui/legend.ts` | 범례 |
 | `src/style.css` | 무대 바깥의 모양. 맨 위의 변수(`--r-sm`, `--r`, `--dur`)가 4절의 디자인 언어다 |
 | `src/engine/compile.ts` | 대본을 타임라인으로 바꾼다. 명령마다 처리 함수가 있다 |
+| `src/engine/body.ts` | 무게가 있는 움직임의 계산: 물의 저항, 물이 비켜섬, 매달린 H의 흔들림 |
 | `src/engine/timeline.ts` | 타임라인의 형식. 단계마다 처음·중간·끝 상태와 전자의 이동(`arrows`, `shifts`, `pulls`) |
 | `src/engine/world.ts` | 원자, 결합, 전하 계산 |
 | `src/render/view.ts` | 한 순간을 SVG로 그린다. 두 방식이 함께 쓰는 부분 |
@@ -112,7 +113,7 @@ Node 22가 필요하다. 처음 한 번 `npm ci`를 실행한다.
 | `src/stage/stages.ts` | 무대 종류(용액, 수면, 흙, 막, 전지 …)의 배경 |
 | `src/chem/` | 원소, 분자 목록(`library.ts`), SMILES, 분자 모양, 반응열(`enthalpy.ts`), 화학식 조판(`format.ts`) |
 | `src/tutorial/` | 수업(`chapters.ts`)과 예시(`examples.ts`) |
-| `src/compare/` | 비교 화면(`/concept/`). 장면 12개의 대본이 `compare.ts`에 있다 |
+| `src/compare/` | 비교 화면(`/concept/`). 장면들의 대본이 `compare.ts`에 있다 |
 | `tests/unit`, `tests/e2e` | 단위 검사, 화면 검사 |
 | `tools/` | `flicker.cjs`, `cross.cjs`, `shot.cjs` |
 | `public/ai-guide.md` | 대본 문법 안내서 |
@@ -162,7 +163,7 @@ Node 22가 필요하다. 처음 한 번 `npm ci`를 실행한다.
 | | 무엇 | 어디서 보이나 |
 |---|---|---|
 | 1 | 축합 2단계에서 새로 생긴 물의 비공유 전자쌍이 H가 붙는 한두 프레임 사이에 방향을 바꾼다(`npm run flicker`가 알릴 때가 있다) | 비교 화면 '축합·가수분해' |
-| 2 | 막을 건너는 움직임(`cross`, `pump`), 전지의 리튬(`charge`), 상태 변화(`evaporate`, `freeze`)는 '한순간' 법칙을 아직 쓰지 않는다. 고체, 금속, 전극, 이온을 둘러싸는 물은 12-23에 고쳤다 | depiction.md 2.10 |
+| 2 | 몇 단계에서 분자가 2–4초쯤 서로 겹쳐 지나간다 | 수업 `leaching` 2단계, 예시 '미토콘드리아' 6단계, '석회 동굴' 7단계. depiction.md 2.11 |
 | 3 | 배위 결합은 결합 전에 1.4배 거리에서 멈추지 않는다 | 비교 화면 '배위 결합' |
 | 4 | ATP 예시 4단계에서 ADP의 H 하나가 제 분자의 O에 겹치고, 6단계에서 떨어진 인산과 ADP가 바짝 붙어 있다 | 예시 '미토콘드리아가 ATP를 만들 때' |
 | 5 | 예전 그림에서만: 라디칼 장면 둘째 단계에서 Cl의 점이 한 번 튄다 | `SIDES=old npm run flicker` |

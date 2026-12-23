@@ -1,0 +1,422 @@
+/**
+ * Bodies with weight (CompileOptions.weight). What people know about things in their hands, worked
+ * out instead of drawn in: a thing moves because something reached it; the heavier gives less; a
+ * blow off the middle turns it; what hangs on it lags and swings; what is thrown off is quick at
+ * first and soon stopped by the water. Only plausible, not real mechanics: every number is chosen
+ * for how it looks (docs/plan/depiction.md 2.11).
+ */
+import { element } from '../chem/elements';
+import { clamp, lerp, type Vec } from '../util/math';
+import type { Keyframe } from './timeline';
+
+export interface Disc extends Vec {
+  id: string;
+  el: string;
+}
+
+/** How heavy an atom looks: by its drawn size, an H next to nothing. An O is 1. */
+export function weightOf(el: string): number {
+  return el === 'H' ? 0.2 : (element(el).r / element('O').r) ** 2;
+}
+
+/** Reads a track at times that only go forward, without searching it from the start each time. */
+export function reader(tr: Keyframe[] | undefined, still: Vec): (t: number) => Vec {
+  if (!tr?.length) return () => still;
+  let i = 1;
+  return (t) => {
+    if (i > 1 && t < tr[i - 1].t) i = 1;
+    while (i < tr.length && tr[i].t < t) i++;
+    if (t <= tr[0].t) return tr[0];
+    if (i >= tr.length) return tr[tr.length - 1];
+    const a = tr[i - 1], b = tr[i];
+    const span = b.t - a.t;
+    let u = span < 1e-9 ? 1 : (t - a.t) / span;
+    if (b.ease === 'snap') u = 1 - Math.pow(1 - u, 3);
+    else if (b.ease) u = u * u * (3 - 2 * u);
+    return { x: lerp(a.x, b.x, u), y: lerp(a.y, b.y, u) };
+  };
+}
+
+/**
+ * Thrown off, in seconds: quickest at the start, slowed by the water (its speed falls to a third
+ * every `tau` seconds) and then still. The farther it has to go the longer it runs, but it never
+ * starts faster than about 450 px/s: a thing flung across half the stage at a blow is not believed.
+ */
+export function flung(way: number, secs: number): (u: number) => number {
+  const tau = clamp(way / 430, 0.15, Math.max(0.15, secs * 0.45));
+  const all = 1 - Math.exp(-secs / tau);
+  return (u) => (1 - Math.exp((-clamp(u, 0, 1) * secs) / tau)) / all;
+}
+
+/**
+ * Jostled along a path by what bumps into it: at each corner of the path it is knocked on and
+ * slows down again until the next knock. Gives the fraction of the way after the fraction u of the
+ * time, and the moments of the knocks.
+ */
+export function jostled(path: Vec[]): { at: (u: number) => number; knocks: { u: number; i: number }[] } {
+  const len = path.slice(1).map((p, i) => Math.hypot(p.x - path[i].x, p.y - path[i].y));
+  const total = len.reduce((s, l) => s + l, 0) || 1;
+  // A longer run took a harder knock: it takes longer, but not in proportion.
+  const share = len.map((l) => Math.sqrt(l + 4));
+  const time = share.reduce((s, l) => s + l, 0) || 1;
+  const legs: { u0: number; u1: number; f0: number; f1: number }[] = [];
+  let u = 0, f = 0;
+  len.forEach((l, i) => {
+    legs.push({ u0: u, u1: u + share[i] / time, f0: f, f1: f + l / total });
+    u += share[i] / time;
+    f += l / total;
+  });
+  const K = 2.2;
+  return {
+    at: (v) => {
+      const w = clamp(v, 0, 1);
+      const leg = legs.find((g) => w <= g.u1 + 1e-9) ?? legs[legs.length - 1];
+      if (!leg) return w;
+      const x = clamp((w - leg.u0) / Math.max(1e-9, leg.u1 - leg.u0), 0, 1);
+      return lerp(leg.f0, leg.f1, (1 - Math.exp(-K * x)) / (1 - Math.exp(-K)));
+    },
+    knocks: legs.map((g, i) => ({ u: g.u0, i })),
+  };
+}
+
+/** Something bumps into a body at a moment and sends it on its way: where it is hit, and which way it goes. */
+export interface Knock {
+  t: number;
+  at: Vec;
+  dir: Vec;
+  /** Radius of what is hit. */
+  r: number;
+}
+
+interface Body {
+  ids: string[];
+  off: Vec[];
+  r: number[];
+  reach: number;
+  x: number;
+  y: number;
+  a: number;
+  vx: number;
+  vy: number;
+  va: number;
+  px: number;
+  py: number;
+  pa: number;
+  box: { x0: number; x1: number; y0: number; y1: number };
+  path: { x: number; y: number; a: number }[];
+  /** Squeezed by what is coming: where there will be room for it, and when it last looked for that. */
+  room: Vec | null;
+  looked: number;
+  /** Where it stood when the step began, and since when it has been lying still away from there. */
+  home: Vec;
+  idle: number;
+  back: boolean;
+  /** It is on its way to bump into something: until when, and how fast. */
+  run: { from: number; to: number; vx: number; vy: number } | null;
+}
+
+/**
+ * The water that stands about is pushed aside by what comes through it, and by nothing else. Each
+ * molecule is a body of discs: what comes nearer than their sizes pushes it away and turns it, it
+ * passes the push on to its neighbours, and the water's drag stops it. It stays where it comes to
+ * rest. Where a body on its way is knocked (`knocks`), the molecule nearest behind it is what
+ * runs into it.
+ */
+export function yielded(input: {
+  /** Molecules that give way: their atoms as they are at the start of the step. */
+  water: Disc[][];
+  /** Everything else, with the paths it has in this step. */
+  others: { disc: Disc; track?: Keyframe[]; /** Its radius as time goes by, if it is not an atom (a bubble). */ size?: (t: number) => number }[];
+  secs: number;
+  box: (at: Vec, reach: number) => { x0: number; x1: number; y0: number; y1: number };
+  knocks: Knock[];
+}): { ids: string[]; tracks: Map<string, Keyframe[]> }[] {
+  const { water, others, secs } = input;
+  if (!water.length || (!others.some((o) => o.track?.length) && !input.knocks.length)) return [];
+  const RATE = 120;
+  const n = Math.max(1, Math.ceil(secs * RATE));
+  const dt = secs / n;
+  const drag = Math.exp(-dt / 0.2);
+  const SOFT = 14, MOST = 4.4;
+  const bodies: Body[] = water.map((atoms) => {
+    const w = atoms.map((a) => weightOf(a.el));
+    const W = w.reduce((s, x) => s + x, 0);
+    const x = atoms.reduce((s, a, i) => s + a.x * w[i], 0) / W;
+    const y = atoms.reduce((s, a, i) => s + a.y * w[i], 0) / W;
+    const off = atoms.map((a) => ({ x: a.x - x, y: a.y - y }));
+    const r = atoms.map((a) => element(a.el).r);
+    const reach = Math.max(...off.map((o, i) => Math.hypot(o.x, o.y) + r[i]));
+    const c = input.box({ x, y }, reach);
+    return {
+      ids: atoms.map((a) => a.id), off, r, reach,
+      x, y, a: 0, vx: 0, vy: 0, va: 0, px: x, py: y, pa: 0, run: null, room: null, looked: -1, home: { x, y }, idle: 0, back: false,
+      // (Already past the edge of its box: it may stay there.)
+      box: { x0: Math.min(c.x0, x), x1: Math.max(c.x1, x), y0: Math.min(c.y0, y), y1: Math.max(c.y1, y) },
+      path: [{ x, y, a: 0 }],
+    };
+  });
+  const solid = others.map((o) => ({ r: element(o.disc.el).r, read: reader(o.track, o.disc), moves: !!o.track?.length || !!o.size, size: o.size, x: o.disc.x, y: o.disc.y }));
+  for (const s of solid) {
+    if (s.moves) Object.assign(s, pick(s.read(0)));
+    if (s.size) s.r = s.size(0);
+  }
+  const spot = (b: Body, i: number): Vec => {
+    const c = Math.cos(b.a), s = Math.sin(b.a), o = b.off[i];
+    return { x: b.x + o.x * c - o.y * s, y: b.y + o.x * s + o.y * c };
+  };
+  // Two that are already nearer than they would like at the start are left so (nothing has happened yet).
+  const near = new Map<string, number>();
+  bodies.forEach((b, bi) => b.off.forEach((_, i) => {
+    const p = spot(b, i);
+    solid.forEach((s, si) => {
+      const d = Math.hypot(p.x - s.x, p.y - s.y);
+      if (d < b.r[i] + s.r + SOFT) near.set(`${bi}.${i}|${si}`, Math.max(d, 0));
+    });
+  }));
+  const K2 = 18 * 18;
+  const push = (b: Body, p: Vec, nx: number, ny: number, by: number): void => {
+    const rx = p.x - b.x, ry = p.y - b.y;
+    const arm = rx * ny - ry * nx;
+    const give = 1 / (1 + (arm * arm) / K2);
+    b.x += nx * by * give;
+    b.y += ny * by * give;
+    b.a += ((arm / K2) * by) * give;
+  };
+  // Where a molecule that something is closing in on can go: the nearest place that stays clear of all that is still
+  // going to pass, until the step ends.
+  const AHEAD = 24;
+  const ahead = others.map((o) => {
+    const read = reader(o.track, o.disc);
+    return Array.from({ length: o.track?.length || o.size ? AHEAD + 1 : 1 }, (_, i) => ({ ...pick(read(i / AHEAD)), r: o.size ? o.size(i / AHEAD) : element(o.disc.el).r }));
+  });
+  const crowding = (b: Body, time: number): ((p: Vec) => number) => {
+    const from = Math.min(AHEAD, Math.ceil((time / secs) * AHEAD));
+    return (p) => {
+      let c = 0;
+      for (const way of ahead) {
+        let worst = 0;
+        for (let i = way.length === 1 ? 0 : from; i < way.length; i++) {
+          const s = way[i];
+          const need = s.r + 0.82 * b.reach + 2, dx = Math.abs(s.x - p.x), dy = Math.abs(s.y - p.y);
+          if (dx < need && dy < need) worst = Math.max(worst, need - Math.hypot(dx, dy));
+        }
+        c += 5 * worst;
+      }
+      for (const o of bodies) {
+        // (Where that one is on its way to, if it has been squeezed out itself.)
+        const q = o.room ?? o;
+        if (o !== b && Math.abs(q.x - p.x) < 70 && Math.abs(q.y - p.y) < 70) c += (o.room ? 3 : 1.2) * Math.max(0, 0.78 * (o.reach + b.reach) - Math.hypot(q.x - p.x, q.y - p.y));
+      }
+      return c;
+    };
+  };
+  const roomFor = (b: Body, time: number): Vec | null => {
+    const cost = crowding(b, time);
+    const here = cost(b);
+    if (here < 12) return null;
+    let best: Vec | null = null, least = here;
+    for (let far = 14; far <= 170; far += 13) for (let i = 0; i < 16; i++) {
+      const p = { x: b.x + far * Math.cos((i * Math.PI) / 8), y: b.y + far * Math.sin((i * Math.PI) / 8) };
+      if (p.x < b.box.x0 || p.x > b.box.x1 || p.y < b.box.y0 || p.y > b.box.y1) continue;
+      const c = cost(p) + 0.8 * far;
+      if (c < least) [best, least] = [p, c];
+    }
+    return best;
+  };
+  // Who bumps: chosen a moment before the knock, from where the molecules are by then.
+  const LEAD = 0.16;
+  const knocks = input.knocks.map((k) => ({ ...k, s: k.t * secs, taken: false })).filter((k) => k.s > 0.05).sort((p, q) => p.s - q.s);
+  let pressed = false;
+  for (let step = 1; step <= n; step++) {
+    const time = step * dt;
+    let stirring = pressed;
+    pressed = false;
+    for (const s of solid) if (s.moves) {
+      const p = s.read(time / secs);
+      const r = s.size ? s.size(time / secs) : s.r;
+      if (Math.abs(p.x - s.x) + Math.abs(p.y - s.y) + Math.abs(r - s.r) > 1e-4) stirring = true;
+      s.x = p.x;
+      s.y = p.y;
+      s.r = r;
+    }
+    for (const k of knocks) {
+      if (k.taken || time < k.s - LEAD) continue;
+      k.taken = true;
+      const from = { x: k.at.x - k.dir.x * (k.r + 30), y: k.at.y - k.dir.y * (k.r + 30) };
+      let best: Body | null = null, bd = 74;
+      for (const b of bodies) {
+        if (b.run) continue;
+        const d = Math.hypot(b.x - from.x, b.y - from.y);
+        if (d < bd) [best, bd] = [b, d];
+      }
+      if (!best) continue;
+      // It gets there at the moment of the knock, and comes back off it slower.
+      const left = Math.max(dt, k.s - time);
+      const to = { x: k.at.x - k.dir.x * (k.r + 15), y: k.at.y - k.dir.y * (k.r + 15) };
+      best.run = { from: time, to: k.s, vx: clamp((to.x - best.x) / left, -520, 520), vy: clamp((to.y - best.y) / left, -520, 520) };
+    }
+    for (const b of bodies) {
+      b.px = b.x;
+      b.py = b.y;
+      b.pa = b.a;
+      if (b.run) {
+        if (time <= b.run.to) [b.vx, b.vy] = [b.run.vx, b.run.vy];
+        else {
+          [b.vx, b.vy] = [-0.35 * b.run.vx, -0.35 * b.run.vy];
+          b.va += 1.5 * Math.sign(b.run.vx - b.run.vy);
+          b.run = null;
+        }
+        stirring = true;
+      } else if (b.room) {
+        // It slips out to where there is room, quickly.
+        const dx = b.room.x - b.x, dy = b.room.y - b.y, d = Math.hypot(dx, dy);
+        if (d < 5) b.room = null;
+        else {
+          const v = Math.min(330, 9 * d);
+          b.vx += ((v * dx) / d - b.vx) * Math.min(1, 14 * dt);
+          b.vy += ((v * dy) / d - b.vy) * Math.min(1, 14 * dt);
+          stirring = true;
+        }
+      }
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.a += b.va * dt;
+    }
+    // Water closes behind what went through it: once that is past, what was pushed aside comes back, if its place is free.
+    for (const b of bodies) {
+      if (b.back || b.room || b.run || Math.hypot(b.x - b.home.x, b.y - b.home.y) < 16) continue;
+      b.idle = Math.abs(b.vx) + Math.abs(b.vy) < 14 ? b.idle + dt : 0;
+      if (b.idle < 0.12 || secs - time < 0.5) continue;
+      if (solid.some((s) => Math.hypot(s.x - b.home.x, s.y - b.home.y) < s.r + b.reach + 8) || crowding(b, time)(b.home) > 9) continue;
+      b.room = b.home;
+      b.back = true;
+      stirring = true;
+    }
+    if (!stirring && !bodies.some((b) => Math.abs(b.vx) + Math.abs(b.vy) > 0.5 || (!b.back && b.idle > 0 && b.idle < 0.5))) {
+      for (const b of bodies) b.path.push({ x: b.x, y: b.y, a: b.a });
+      continue;
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      bodies.forEach((b, bi) => {
+        solid.forEach((s, si) => {
+          const reach = b.reach + s.r + SOFT;
+          if (Math.abs(b.x - s.x) > reach || Math.abs(b.y - s.y) > reach) return;
+          for (let i = 0; i < b.off.length; i++) {
+            const p = spot(b, i);
+            const dx = p.x - s.x, dy = p.y - s.y;
+            const d = Math.hypot(dx, dy) || 1e-6;
+            const hard = b.r[i] + s.r + 2;
+            if (d >= hard + SOFT - 2) continue;
+            const key = `${bi}.${i}|${si}`;
+            const was = near.get(key);
+            // Water gives before it is touched: a cushion of it is pushed ahead.
+            let by = d < hard ? hard - d + 0.12 * (SOFT - 2) : 0.12 * (hard + SOFT - 2 - d);
+            if (was !== undefined) {
+              if (d >= was && was >= hard) {
+                if (d > was + 0.5) near.set(key, d);
+                continue;
+              }
+              // (Two that lay on each other before: shaken apart now that something stirs.)
+              by = was < hard ? Math.min(by, 0.6) : Math.min(by, was - d);
+              if (d > was) near.set(key, d);
+            }
+            push(b, p, dx / d, dy / d, by);
+            if (!b.room && !b.run && time - b.looked > 0.2) {
+              b.looked = time;
+              b.room = roomFor(b, time);
+            }
+          }
+        });
+        for (let oi = bi + 1; oi < bodies.length; oi++) {
+          const o = bodies[oi];
+          const reach = b.reach + o.reach + 3;
+          if (Math.abs(b.x - o.x) > reach || Math.abs(b.y - o.y) > reach) continue;
+          // (Two that nobody has moved are left as they are, however near.)
+          if (Math.abs(b.x - b.home.x) + Math.abs(b.y - b.home.y) + Math.abs(o.x - o.home.x) + Math.abs(o.y - o.home.y) < 0.5) continue;
+          for (let i = 0; i < b.off.length; i++) for (let j = 0; j < o.off.length; j++) {
+            const p = spot(b, i), q = spot(o, j);
+            const dx = p.x - q.x, dy = p.y - q.y;
+            const d = Math.hypot(dx, dy) || 1e-6;
+            const want = b.r[i] + o.r[j] + 2;
+            if (d >= want) continue;
+            // (Part by part: two that began entangled are not shot apart.)
+            const by = Math.min(1.2, (want - d) / 2);
+            if (want - d > 0.5) pressed = true;
+            push(b, p, dx / d, dy / d, by);
+            push(o, q, -dx / d, -dy / d, by);
+          }
+        }
+      });
+    }
+    for (const b of bodies) {
+      b.x = clamp(b.x, b.box.x0, b.box.x1);
+      b.y = clamp(b.y, b.box.y0, b.box.y1);
+      // (Out of the way within a few frames, not from one to the next.)
+      const gone = Math.hypot(b.x - b.px, b.y - b.py);
+      if (gone > MOST) {
+        b.x = b.px + ((b.x - b.px) * MOST) / gone;
+        b.y = b.py + ((b.y - b.py) * MOST) / gone;
+      }
+      b.a = b.pa + clamp(b.a - b.pa, -0.12, 0.12);
+      const v = { x: (b.x - b.px) / dt, y: (b.y - b.py) / dt };
+      // (What pushes at 600 px/s for a frame does not send a molecule across the stage.)
+      const speed = Math.hypot(v.x, v.y);
+      const most = speed > 260 ? 260 / speed : 1;
+      if (!b.run) {
+        b.vx = v.x * most * drag;
+        b.vy = v.y * most * drag;
+      }
+      b.va = clamp((b.a - b.pa) / dt, -7, 7) * drag;
+      b.path.push({ x: b.x, y: b.y, a: b.a });
+    }
+  }
+  return bodies.filter((b) => b.path.some((p) => Math.abs(p.x - b.path[0].x) + Math.abs(p.y - b.path[0].y) + 20 * Math.abs(p.a) > 0.4)).map((b) => {
+    const tracks = new Map<string, Keyframe[]>();
+    b.ids.forEach((id, i) => {
+      const o = b.off[i];
+      const tr: Keyframe[] = [];
+      b.path.forEach((p, k) => {
+        // Every other sample, and the last: 60 a second.
+        if (k % 2 && k < b.path.length - 1) return;
+        const c = Math.cos(p.a), s = Math.sin(p.a);
+        tr.push({ t: k / n, x: p.x + o.x * c - o.y * s, y: p.y + o.x * s + o.y * c });
+      });
+      tracks.set(id, tr);
+    });
+    return { ids: b.ids, tracks };
+  });
+}
+
+const pick = (p: Vec): Vec => ({ x: p.x, y: p.y });
+
+/**
+ * How far (radians) what hangs on an atom swings as that atom is pulled along, knocked and
+ * stopped: it lags behind, overshoots and trembles to rest. `parent` and `child` read their paths;
+ * the angles are given every `1 / rate` seconds. Null if it hardly stirs.
+ */
+export function wagged(parent: (t: number) => Vec, child: (t: number) => Vec, secs: number, rate = 240): Float64Array | null {
+  const n = Math.ceil(secs * rate);
+  const dt = secs / n;
+  const FREQ = 2 * Math.PI * 5.2, DAMP = 0.2, MOST = 0.27;
+  const out = new Float64Array(n + 1);
+  let angle = 0, speed = 0, most = 0;
+  let p0 = parent(0), p1 = p0;
+  for (let i = 1; i <= n; i++) {
+    const p2 = parent(i / n);
+    const ax = (p2.x - 2 * p1.x + p0.x) / dt, ay = (p2.y - 2 * p1.y + p0.y) / dt;
+    const c = child(i / n);
+    const rx = c.x - p2.x, ry = c.y - p2.y;
+    const L2 = Math.max(200, rx * rx + ry * ry);
+    // The change of the parent's speed, across the bond, is what it does not follow at once.
+    speed -= (rx * ay - ry * ax) / L2;
+    speed += (-FREQ * FREQ * angle - 2 * DAMP * FREQ * speed) * dt;
+    angle += speed * dt;
+    p0 = p1;
+    p1 = p2;
+    // Nothing is left of it when the step ends.
+    const end = clamp(((n - i) * dt) / 0.18, 0, 1);
+    out[i] = MOST * Math.tanh(angle / MOST) * end;
+    most = Math.max(most, Math.abs(out[i]));
+  }
+  return most > 0.012 ? out : null;
+}

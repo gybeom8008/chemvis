@@ -5,7 +5,7 @@
 import { prettyFormula, prettyText } from '../chem/format';
 import { METALS, bondLength, element } from '../chem/elements';
 import { electronDomains, lonePairAngles } from '../chem/geometry';
-import { plateSlot, reachOf, reachPairs, tallyBox, type ArrowAnim, type Keyframe, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
+import { bubbleRise, plateSlot, reachOf, reachPairs, tallyBox, trackAt, type ArrowAnim, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
 import { allComponents, component, formalCharge, oxidationState, type Atom, type Lens, type World } from '../engine/world';
 import { inRegion } from '../stage/stages';
 import {
@@ -34,23 +34,7 @@ import { blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, stab
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const f1 = (n: number) => n.toFixed(1);
 
-export function trackAt(kf: Keyframe[], t: number): Vec {
-  if (t <= kf[0].t) return kf[0];
-  const last = kf[kf.length - 1];
-  if (t >= last.t) return last;
-  for (let i = 1; i < kf.length; i++) {
-    if (t <= kf[i].t) {
-      const a = kf[i - 1];
-      const b = kf[i];
-      const span = b.t - a.t;
-      let u = span < 1e-9 ? 1 : (t - a.t) / span;
-      if (b.ease === 'snap') u = 1 - Math.pow(1 - u, 3);
-      else if (b.ease) u = smooth(u);
-      return { x: lerp(a.x, b.x, u), y: lerp(a.y, b.y, u) };
-    }
-  }
-  return last;
-}
+export { trackAt };
 
 export interface DrawOptions {
   lens: Lens;
@@ -449,7 +433,7 @@ export class StageView {
       if (t <= b.t0 || fade <= 0) continue;
       const grow = clamp(u / 0.3, 0, 1);
       const rise = clamp((u - 0.3) / 0.7, 0, 1);
-      const p = lerpV(b.p0, b.p1, smooth(rise));
+      const p = lerpV(b.p0, b.p1, bubbleRise(rise, b.lifted));
       out.push(`<circle class="bubble" cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(6 + (b.r - 6) * grow)}" opacity="${f1(fade)}"/>`);
     }
 
@@ -678,14 +662,17 @@ export class StageView {
         if (!at || q === 0 || op <= 0.02) return;
         // The same ion, with what is around it changed: its sign goes over to its new place.
         const was = from ? spot(from.W, from.ion) : null;
-        const hub = clear && from && from.ion.anchor === ion.anchor ? pos.get(ion.anchor) : undefined;
-        if (from && was && hub) {
+        // (Its new place may be beside another atom of the ion. It still goes round, not straight over the one it stood at.)
+        const [stood, goes] = [from && W.atoms.get(from.ion.anchor), W.atoms.get(ion.anchor)];
+        const hub = clear && from && stood && goes ? pos.get(from.ion.anchor) : undefined;
+        if (from && was && hub && stood && goes) {
+          const to = sub(add(goes, ion.off), stood);
           // (Round the atom it stands at, a little further out on the way: not across the electrons that stick out of it.)
           const [p, q0] = [sub(was, hub), sub(at, hub)];
           const [a0, a1] = [Math.atan2(p.y, p.x), Math.atan2(q0.y, q0.x)];
           // (Which way round is settled once, from where the ion ends up: the two places may be opposite each other.)
           const wrap = (x: number) => Math.atan2(Math.sin(x), Math.cos(x));
-          const ref = wrap(Math.atan2(ion.off.y, ion.off.x) - Math.atan2(from.ion.off.y, from.ion.off.x) - turnOf(from.W, ion.anchor, W.atoms));
+          const ref = wrap(Math.atan2(to.y, to.x) - Math.atan2(from.ion.off.y, from.ion.off.x) - turnOf(from.W, from.ion.anchor, W.atoms));
           const way = ref + wrap(a1 - a0 - ref);
           const r = Math.hypot(p.x, p.y) * (1 - from.u) + Math.hypot(q0.x, q0.y) * from.u + 14 * Math.min(1, Math.abs(way)) * Math.sin(Math.PI * from.u);
           at = add(hub, fromAngle(a0 + way * from.u, r));

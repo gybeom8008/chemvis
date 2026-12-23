@@ -34,8 +34,9 @@ import {
   type Vec,
 } from '../util/math';
 import { Rng } from '../util/rng';
+import { flung, jostled, reader, wagged, weightOf, yielded, type Disc, type Knock } from './body';
 import type { ArrowAnim, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
-import { SNATCH, hopProgress, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
+import { SNATCH, bubbleRise, hopProgress, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
   sameFormula,
   allComponents,
@@ -286,6 +287,14 @@ export interface CompileOptions {
    * what makes it leave has happened (an atom leaves an electrode once its electrons have gone).
    */
   clack?: boolean;
+  /**
+   * With `clack`: things have weight (body.ts). What is hit gives by its weight and turns if it is
+   * hit off the middle; what throws something off is thrown back; what is thrown off is slowed by
+   * the water in seconds, however long the step; the H atoms that hang on a molecule lag and swing
+   * when it is pulled along, hit or stopped. What wanders is knocked on by the water about it, and
+   * the water about gives way to what comes through it, and only then.
+   */
+  weight?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -322,6 +331,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.encounter = !!ctx.reach && !!opts.encounter;
   ctx.instant = ctx.encounter && !!opts.instant;
   ctx.clack = ctx.instant && !!opts.clack;
+  ctx.weight = ctx.clack && !!opts.weight;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -368,6 +378,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   resolveOverlaps(ctx, new Set());
   arrangeHydrogenBonds(ctx);
   resolveOverlaps(ctx, new Set());
+  if (ctx.weight) partWater(ctx);
   const initial = cloneWorld(ctx.w);
   ctx.placedAt = new Map([...ctx.w.atoms].map(([id, a]) => [id, { x: a.x, y: a.y }]));
   ctx.placed = initial;
@@ -429,6 +440,8 @@ function compileSteps(ctx: Ctx, input: StepAst[]): StepAnim[] {
     ctx.touched = new Set();
     ctx.causalMotion.clear();
     ctx.shedTo = [];
+    ctx.knocks = [];
+    ctx.firstHit = 1;
     ctx.afterCommands = [];
     ctx.batteryMode = null;
     ctx.upcoming = input[index + 1]?.cmds ?? [];
@@ -509,14 +522,26 @@ class Ctx {
   instant = false;
   /** See CompileOptions.clack. */
   clack = false;
+  /** See CompileOptions.weight. */
+  weight = false;
+  /** Where something that wanders is knocked on in this step (body.ts): the water nearest behind it does it. */
+  knocks: Knock[] = [];
+  /** The first moment in this step at which something that was drawn is where it was drawn to. */
+  firstHit = 1;
+  /** How long the step in hand is going to last. */
+  get secs(): number {
+    return this.durationOverride ?? (Math.max(0, ...this.stepCmds.map((c) => OP_DURATION[c.op] ?? STEP_BASE)) || STEP_BASE);
+  }
   /**
    * How a move covers its way in time. Without `tangible` every move starts and stops gently.
    * With it the way is covered as the force behind the move would have it (see Feel).
-   * `length`: the way in px, for the size of the give at the end of a pull.
+   * `length`: the way in px, for the size of the give at the end of a pull. `secs`: how long it takes.
    */
-  pace(feel: Feel | undefined, length: number): (u: number) => number {
+  pace(feel: Feel | Pace | undefined, length: number, secs = 1): Pace {
     if (!this.plannedMotion) return smooth;
     if (!this.tangible) return gentle;
+    if (typeof feel === 'function') return feel;
+    if (feel === 'push' && this.weight) return flung(length, secs);
     if (feel === 'pull' && this.clack) return drawn(length);
     if (feel === 'pull') {
       const give = Math.min(0.04, 5 / Math.max(1, length));
@@ -1151,12 +1176,12 @@ class Ctx {
    * Move a set of atoms rigidly along a path of the pivot, optionally turning
    * by `rotation` radians, between step times t0 and t1.
    */
-  moveGroup(ids: string[], pivot: Vec, path: Vec[], rotation: number, t0: number, t1: number, turnBy = 1, feel?: Feel): void {
+  moveGroup(ids: string[], pivot: Vec, path: Vec[], rotation: number, t0: number, t1: number, turnBy = 1, feel?: Feel | Pace): void {
     const pts = resample(path, 14);
     const total = polyLength(pts) || 1;
     const fr: number[] = [0];
     for (let i = 1; i < pts.length; i++) fr.push(fr[i - 1] + dist(pts[i - 1], pts[i]) / total);
-    const pace = this.pace(feel ?? (total < 1.5 ? 'even' : undefined), total);
+    const pace = this.pace(feel ?? (total < 1.5 ? 'even' : undefined), total, this.weight ? (t1 - t0) * this.secs : 1);
     // Where the pivot is after the fraction f of the way (a little past its end: straight on).
     const along = (f: number): Vec => {
       if (f > 1 && pts.length > 1 && total > 1.5) {
@@ -1173,7 +1198,8 @@ class Ctx {
     };
     // Moves start and stop gently: the same stretch of time covers little ground at both ends
     // and most in the middle. The turn is finished after `turnBy` of the way.
-    const N = Math.max(this.plannedMotion ? 120 : 18, pts.length);
+    if (feel === 'pull') this.firstHit = Math.min(this.firstHit, t0 + (t1 - t0) * PULL_MEET);
+    const N = Math.max(typeof feel === 'function' ? 240 : this.plannedMotion ? 120 : 18, pts.length);
     const offsets = ids.map((id) => {
       const at = this.w.atoms.get(id)!;
       return { id, off: sub(at, pivot), start: { x: at.x, y: at.y } };
@@ -1209,6 +1235,245 @@ class Ctx {
       at.x = fin.x;
       at.y = fin.y;
     }
+  }
+
+  /**
+   * CompileOptions.weight: along `via` as things go in water, which is not by themselves: something
+   * bumps into it, it is knocked on, is slowed, and is bumped again from another side.
+   */
+  jostle(ids: string[], via: Vec[], t0: number, t1: number, region: Region | null, rotation = 0, wiggle = 1): void {
+    const from = Math.max(t0, 0.05);
+    const most = Math.max(via.length - 1, Math.floor(((t1 - from) * this.secs) / 0.34));
+    const lens = via.slice(1).map((p, i) => dist(p, via[i]));
+    const total = lens.reduce((s, l) => s + l, 0) || 1;
+    const r = Math.max(...ids.map((id) => dist(this.w.atoms.get(id)!, via[0]) + element(this.w.atoms.get(id)!.el).r));
+    const way = (): Vec[] => {
+      const path: Vec[] = [via[0]];
+      lens.forEach((l, i) => {
+        const n = clamp(Math.round(l / 78), 1, Math.max(1, Math.round((most * l) / total)));
+        const side = perp(norm(sub(via[i + 1], via[i])));
+        for (let k = 1; k < n; k++) {
+          const amp = Math.min(46, (0.62 * l) / n) * wiggle * (0.55 + 0.45 * this.rng.next()) * (this.rng.next() < 0.5 ? -1 : 1);
+          let q = add(lerpV(via[i], via[i + 1], (k + this.rng.range(-0.22, 0.22)) / n), scale(side, amp));
+          if (region) q = { x: clamp(q.x, region.x + 24, region.x + region.w - 24), y: clamp(q.y, region.y + 24, region.y + region.h - 24) };
+          path.push(q);
+        }
+        path.push(via[i + 1]);
+      });
+      return path;
+    };
+    // Of a number of ways, the one on which it runs through the least of what is there or on its way as well.
+    // (Water that stands about gives way.)
+    const mine = new Set(ids);
+    const moved = [...this.w.atoms.values()].filter((a) => !a.gone && !mine.has(a.id) && (!a.crowd || this.A.tracks.has(a.id)));
+    const N = 36;
+    const there = moved.map((a) => {
+      const read = reader(this.A.tracks.get(a.id), { x: a.x, y: a.y });
+      return { r: element(a.el).r, p: Array.from({ length: N + 1 }, (_, i) => ({ ...read(from + ((t1 - from) * i) / N) })) };
+    });
+    const through = (path: Vec[]): number => {
+      const pace = jostled(path).at;
+      let cost = 0;
+      for (let i = 1; i < N; i++) {
+        const q = polyAt(path, pace(i / N));
+        for (const o of there) {
+          const d = Math.abs(o.p[i].x - q.x) + Math.abs(o.p[i].y - q.y);
+          if (d < 1.5 * (r + o.r)) cost += Math.max(0, 1 - dist(o.p[i], q) / (r + o.r + 3));
+        }
+      }
+      return cost;
+    };
+    let path = way(), least = through(path);
+    for (let i = 0; i < 16 && least > 0; i++) {
+      const other = way(), cost = through(other);
+      if (cost < least) [path, least] = [other, cost];
+    }
+    const { at, knocks } = jostled(path);
+    for (const k of knocks) this.knocks.push({ t: from + (t1 - from) * k.u, at: path[k.i], dir: norm(sub(path[k.i + 1], path[k.i])), r });
+    this.moveGroup(ids, via[0], path, rotation, from, t1, 1, at);
+  }
+
+  /**
+   * CompileOptions.weight: a body is hit at `at` along `dir` at the moment `hit`. The lighter it is the
+   * more it gives; hit off its middle it turns as well; it rings and is soon still.
+   */
+  blow(ids: string[], at: Vec, dir: Vec, hit: number, strength = 1): void {
+    const atoms = ids.map((id) => this.w.atoms.get(id)).filter((a): a is Atom => !!a);
+    if (!atoms.length || hit >= 1) return;
+    const W = atoms.reduce((s, a) => s + weightOf(a.el), 0);
+    const readers = atoms.map((a) => reader(this.A.tracks.get(a.id), { x: a.x, y: a.y }));
+    const centre = (t: number): Vec => {
+      let x = 0, y = 0;
+      atoms.forEach((a, i) => {
+        const p = readers[i](t), w = weightOf(a.el) / W;
+        x += p.x * w;
+        y += p.y * w;
+      });
+      return { x, y };
+    };
+    const secs = this.A.duration;
+    const end = Math.min(1, hit + 0.62 / secs);
+    const c0 = centre(hit);
+    const K2 = 90 + atoms.reduce((s, a, i) => { const p = readers[i](hit); return s + (weightOf(a.el) / W) * ((p.x - c0.x) ** 2 + (p.y - c0.y) ** 2); }, 0);
+    const amp = 7 * strength * Math.pow(2.4 / (1 + W), 0.6);
+    const arm = (at.x - c0.x) * dir.y - (at.y - c0.y) * dir.x;
+    const turn = clamp((amp * arm) / K2, -0.2, 0.2);
+    const beat = 20 / Math.sqrt(1 + W / 14);
+    const ring = (t: number): number => {
+      const x = (t - hit) / (end - hit);
+      return x <= 0 || x >= 1 ? 0 : Math.exp((-(t - hit) * secs) / 0.13) * Math.sin(beat * (t - hit) * secs) * (1 - x);
+    };
+    const N = 90;
+    const grid = Array.from({ length: N + 1 }, (_, i) => hit + ((end - hit) * i) / N);
+    const middle = reader(grid.map((t) => ({ t, ...centre(t) })), c0);
+    for (const a of atoms) {
+      const tr = this.A.tracks.get(a.id) ?? [{ t: 0, x: a.x, y: a.y }];
+      const times = [...new Set([...tr.map((k) => k.t), ...grid])].sort((p, q) => p - q);
+      const own = reader(tr, a);
+      this.A.tracks.set(a.id, times.map((t) => {
+        const p = own(t), g = ring(t);
+        if (!g) return { t, x: p.x, y: p.y };
+        const c = middle(t);
+        return { t, ...add(add(c, rotate(sub(p, c), turn * g)), scale(dir, amp * g)) };
+      }));
+    }
+  }
+
+  /** CompileOptions.weight: what hangs on an atom by one bond lags behind it, overshoots and trembles to rest (body.ts, wagged). */
+  followThrough(before: World, not: (id: string) => boolean): void {
+    const A = this.A;
+    const fixed = new Set([...this.w.crystals.values()].flat());
+    const heavy = [...this.w.atoms.values()].filter((a) => !a.gone);
+    const held = (w: World, id: string, own: Set<string>): boolean => {
+      const at = w.atoms.get(id)!;
+      return heavy.some((o) => {
+        if (own.has(o.id) || (o.crowd && o.el === 'H')) return false;
+        const b = w.atoms.get(o.id);
+        return !!b && dist(at, b) < element(at.el).r + element(b.el).r + 15 && !b.crowd;
+      });
+    };
+    for (const [id, at] of this.w.atoms) {
+      if (at.el !== 'H' || fixed.has(id) || not(id)) continue;
+      const was = before.atoms.has(id) ? neighbors(before, id) : [], now = neighbors(this.w, id);
+      if (was.length !== 1 || now.length !== 1 || was[0].id !== now[0].id) continue;
+      const parent = now[0].id;
+      const pt = A.tracks.get(parent), tr = A.tracks.get(id);
+      if (!pt || !tr || fixed.has(parent)) continue;
+      const own = new Set(component(this.w, id));
+      // (What it is held to, or is drawn against, does not let it swing.)
+      if (held(before, id, new Set([...component(before, id)])) || held(this.w, id, own)) continue;
+      const P0 = before.atoms.get(parent)!;
+      const swing = wagged(reader(pt, P0), reader(tr, at), A.duration);
+      if (!swing) continue;
+      const n = swing.length - 1;
+      const times = [...new Set([...tr.map((k) => k.t), ...Array.from({ length: Math.ceil(n / 3) + 1 }, (_, i) => Math.min(1, (i * 3) / n))])].sort((p, q) => p - q);
+      const p = reader(pt, P0), c = reader(tr, at);
+      A.tracks.set(id, times.map((t) => {
+        const o = { ...p(t) }, q = c(t);
+        const x = t * n, i = Math.min(n - 1, Math.floor(x));
+        return { t, ...add({ x: o.x, y: o.y }, rotate(sub(q, o), lerp(swing[i], swing[i + 1], x - i))) };
+      }));
+    }
+  }
+
+  /**
+   * CompileOptions.weight: small ions and molecules that only stand by in this step: nothing is done to them, and
+   * nothing holds them. They give way as the water does.
+   */
+  bystanders(): string[][] {
+    const held = new Set([...this.w.crystals.values()].flat());
+    for (const s of this.w.sites) if (s.occupant) held.add(s.occupant);
+    for (const [id, l] of this.w.attached) if (l.length) held.add(id);
+    for (const id of [...this.A.focus, ...this.touched, ...this.causalMotion, ...this.A.appear, ...this.A.tracks.keys()]) held.add(id);
+    for (const p of this.A.pulls ?? []) [p.a, p.b].forEach((id) => held.add(id));
+    for (const { target: g } of this.A.notes) {
+      if (g.kind === 'atom' || g.kind === 'lp') held.add(g.id);
+      else if (g.kind === 'bond') [g.a, g.b].forEach((id) => held.add(id));
+      else if (g.kind === 'group') g.ids.forEach((id) => held.add(id));
+    }
+    return allComponents(this.w).filter((c) => c.length <= 5 && !c.some((id) => {
+      const a = this.w.atoms.get(id)!;
+      return a.crowd || a.gone || a.sei || a.lattice || held.has(id);
+    }));
+  }
+
+  /**
+   * CompileOptions.weight: from `from` over `outside` to `goal`, bent to the side if something dissolved stands in the
+   * straight way (what is being gone to, `own`, does not count).
+   */
+  openWay(from: Vec, outside: Vec, goal: Vec, own: Set<string>): Vec[] {
+    const all = [...this.w.atoms.values()].filter((a) => !a.crowd && !a.gone);
+    outside = { x: clamp(outside.x, 26, this.stage.width - 26), y: clamp(outside.y, 26, this.stage.height - 26) };
+    const side = perp(norm(sub(outside, from)));
+    let best = [from, outside, goal], least = Infinity;
+    for (const by of [0, 28, -28, 54, -54, 82, -82, 115, -115]) {
+      const path = by ? [...rounded([from, add(lerpV(from, outside, 0.5), scale(side, by)), outside], 2), goal] : [from, outside, goal];
+      let cost = Math.abs(by) * 0.12;
+      const arrives = 1 - dist(outside, goal) / Math.max(1, polyLength(path));
+      for (let i = 1; i < 24; i++) {
+        const p = polyAt(path, i / 24);
+        for (const a of all) if (i / 24 < arrives || !own.has(a.id)) cost += Math.max(0, element(a.el).r + 21 - dist(a, p));
+      }
+      if (cost < least - 1e-6) [best, least] = [path, cost];
+    }
+    return best;
+  }
+
+  /** CompileOptions.weight: is this molecule of the background, and nothing has a hold of it? */
+  adrift(): string[][] {
+    const attached = new Set<string>();
+    for (const l of this.w.attached.values()) for (const a of l) if (this.w.atoms.has(a)) component(this.w, a).forEach((x) => attached.add(x));
+    const fixed = new Set([...this.w.crystals.values()].flat());
+    return allComponents(this.w).filter((c) => this.w.atoms.get(c[0])!.crowd &&
+      !c.some((x) => attached.has(x) || fixed.has(x) || this.causalMotion.has(x) || this.anim?.tracks.has(x) || this.anim?.appear.has(x) || this.w.atoms.get(x)!.gone || this.w.atoms.get(x)!.sei));
+  }
+
+  /** CompileOptions.weight: the water about gives way to all that moves in this step (body.ts, yielded). */
+  giveWay(): Set<string> {
+    const A = this.A;
+    const water = [...this.adrift(), ...this.bystanders()];
+    const out = new Set<string>();
+    if (!water.length) return out;
+    const mine = new Set(water.flat());
+    const disc = (a: Atom): Disc => ({ id: a.id, el: a.el, x: a.x, y: a.y });
+    const others: Parameters<typeof yielded>[0]['others'] = [...this.w.atoms.values()].filter((a) => !mine.has(a.id) && !a.gone).map((a) => ({ disc: disc(a), track: A.tracks.get(a.id) }));
+    // A bubble pushes the water off as it grows, and goes up through it; once it has burst there is nothing there.
+    A.bubbles.forEach((b, i) => {
+      const at = (t: number) => clamp((t - b.t0) / (b.t1 - b.t0), 0, 1);
+      others.push({
+        disc: { id: `bubble${i}`, el: 'O', ...b.p0 },
+        track: Array.from({ length: 121 }, (_, n) => ({ t: n / 120, ...lerpV(b.p0, b.p1, bubbleRise((at(n / 120) - 0.3) / 0.7, b.lifted)) })),
+        size: (t) => (t >= b.t1 ? 0 : 6 + (b.r - 6) * clamp(at(t) / 0.3, 0, 1)),
+      });
+    });
+    const st = this.stage;
+    const got = yielded({
+      water: water.map((c) => c.map((id) => disc(this.w.atoms.get(id)!))),
+      others,
+      secs: A.duration,
+      knocks: this.knocks,
+      box: (p, reach) => {
+        const b = { x0: 15 + reach, x1: st.width - 15 - reach, y0: 15 + reach, y1: st.height - 15 - reach };
+        if (st.surfaceY !== undefined) {
+          if (p.y > st.surfaceY) b.y0 = st.surfaceY + 16;
+          else b.y1 = st.surfaceY - 16;
+        }
+        const mb = st.membrane;
+        if (mb) {
+          if (p.y < (mb.y0 + mb.y1) / 2) b.y1 = Math.min(b.y1, mb.y0 - 22);
+          else b.y0 = Math.max(b.y0, mb.y1 + 22);
+        }
+        return b;
+      },
+    });
+    for (const { ids, tracks } of got) for (const id of ids) {
+      const tr = tracks.get(id)!;
+      A.tracks.set(id, tr);
+      const last = tr[tr.length - 1];
+      Object.assign(this.w.atoms.get(id)!, { x: last.x, y: last.y });
+      out.add(id);
+    }
+    return out;
   }
 
   /** 회전하는 분자 전체를 원자 반지름으로 검사한 뒤 우회 경로를 고른다. */
@@ -2561,11 +2826,14 @@ class Ctx {
         water = this.spawn('H2O', this.autoName('~H2O'), true, start, this.rng.range(0, 6.28));
         for (const id of water) this.A.appear.add(id);
       } else water = pool[got.wi];
-      const s0 = t0 + (order.length > 1 ? (0.4 * span * i) / (order.length - 1) : 0);
+      const s0 = t0 + (order.length > 1 ? ((this.weight ? 0.1 : 0.4) * span * i) / (order.length - 1) : 0);
+      // (Weight: all are drawn from the start, the nearer are there first; none has to race.)
+      const s1 = this.weight ? t0 + span * (0.6 + (order.length > 1 ? (0.4 * i) / (order.length - 1) : 0.4)) : s0 + 0.6 * span;
       const pose = this.waterPose(water, tg);
       // Come in from outside the shell along its own direction, not across the ion.
       const outside = add(pose.goal, scale(tg.u, 60));
-      this.moveGroup(water, pose.pivot, [pose.pivot, outside, pose.goal], pose.rot, s0, s0 + 0.6 * span, 1, 'pull');
+      const path = this.weight ? this.openWay(pose.pivot, outside, pose.goal, new Set(comp)) : [pose.pivot, outside, pose.goal];
+      this.moveGroup(water, pose.pivot, path, pose.rot, s0, s1, 1, 'pull');
       shell.push(anchorOf(this.w, water));
     });
     const key = anchorOf(this.w, comp);
@@ -2614,8 +2882,9 @@ class Ctx {
       const comp = this.mol(ref);
       const c = centerOf(this.w, comp);
       const goal = this.freePoint(region, 30, 50) ?? randomInRegion(region, this.rng);
-      const path = this.wander(c, goal, this.stage.regions[this.stage.defaultRegion] ?? null);
-      this.moveGroup(this.group(comp), c, path, this.rng.range(-2, 2), 0, 1);
+      const within = this.stage.regions[this.stage.defaultRegion] ?? null;
+      if (this.weight) this.jostle(this.group(comp), [c, goal], 0, 1, within, this.rng.range(-2, 2));
+      else this.moveGroup(this.group(comp), c, this.wander(c, goal, within), this.rng.range(-2, 2), 0, 1);
       this.A.trails.push(anchorOf(this.w, comp));
       this.focusMol(comp);
     }
@@ -2656,8 +2925,9 @@ class Ctx {
     }
     comps.forEach((comp, i) => {
       const c = centerOf(this.w, comp);
-      const path = this.wander(c, slots[i], region);
-      this.moveGroup(this.group(comp), c, path, this.rng.range(-2, 2), 0, 1);
+      // (Not all at the same moment: each is bumped when something bumps into it.)
+      if (this.weight) this.jostle(this.group(comp), [c, slots[i]], 0.05 + (0.09 * (i % 4)) / 3, 1 - 0.05 * this.rng.next(), region, this.rng.range(-2, 2));
+      else this.moveGroup(this.group(comp), c, this.wander(c, slots[i], region), this.rng.range(-2, 2), 0, 1);
       this.A.trails.push(anchorOf(this.w, comp));
       this.focusMol(comp);
     });
@@ -2692,8 +2962,16 @@ class Ctx {
     const c = centerOf(this.w, comp);
     const air = this.stage.regions.air;
     const goal = { x: clamp(c.x + this.rng.range(-160, 160), air.x + 40, air.x + air.w - 40), y: this.rng.range(air.y + 40, S - 90) };
-    const path = [c, { x: c.x, y: S + 6 }, { x: c.x + this.rng.range(-20, 20), y: S - 40 }, ...this.wander({ x: c.x, y: S - 40 }, goal, air, 0.6).slice(1)];
-    this.moveGroup(comp, c, path, this.rng.range(-3, 3), 0, 1);
+    if (this.weight) {
+      // The water below holds it until it is hit hard enough from there; then it is out, straight through the air.
+      const out = { x: c.x + clamp((goal.x - c.x) * 0.2, -22, 22), y: S - 34 };
+      const r = Math.max(...comp.map((id) => dist(this.w.atoms.get(id)!, c) + element(this.w.atoms.get(id)!.el).r));
+      this.moveGroup(comp, c, [c, out, goal], this.rng.range(-3, 3), 0.2, 0.86, 1, 'push');
+      this.knocks.push({ t: 0.2, at: c, dir: norm(sub(out, c)), r });
+    } else {
+      const path = [c, { x: c.x, y: S + 6 }, { x: c.x + this.rng.range(-20, 20), y: S - 40 }, ...this.wander({ x: c.x, y: S - 40 }, goal, air, 0.6).slice(1)];
+      this.moveGroup(comp, c, path, this.rng.range(-3, 3), 0, 1);
+    }
     this.A.trails.push(anchorOf(this.w, comp));
     this.focusMol(comp);
   }
@@ -2709,8 +2987,15 @@ class Ctx {
     );
     const c = centerOf(this.w, comp);
     const goal = { x: c.x + this.rng.range(-40, 40), y: S + 38 };
-    const path = [c, ...this.wander(c, { x: goal.x, y: S - 30 }, this.stage.regions.air, 0.5).slice(1), goal];
-    this.moveGroup(comp, c, path, this.rng.range(-2, 2), 0, 1);
+    if (this.weight) {
+      // Drawn by the water, faster and faster; under its surface it is soon stopped.
+      const at = { x: lerp(c.x, goal.x, 0.75), y: S };
+      const part = dist(c, at) / Math.max(1, dist(c, at) + dist(at, goal));
+      this.moveGroup(comp, c, [c, at, goal], this.rng.range(-1.2, 1.2), 0.04, 0.7, 1, plunged(part));
+    } else {
+      const path = [c, ...this.wander(c, { x: goal.x, y: S - 30 }, this.stage.regions.air, 0.5).slice(1), goal];
+      this.moveGroup(comp, c, path, this.rng.range(-2, 2), 0, 1);
+    }
     this.A.trails.push(anchorOf(this.w, comp));
     this.focusMol(comp);
   }
@@ -2733,9 +3018,12 @@ class Ctx {
         });
     const n = count || picked.length;
     // (clack: one ion after another, each in its own stretch of the step. The water gathers round it, and pulls it out.)
-    const turn = this.clack ? 1 / n : 1;
+    // (Weight: an ion that is out is still slowing down in the water while the next is being surrounded.)
+    const after = this.weight ? 0.6 : 0;
+    const total = Math.max(OP_DURATION.dissolve, 2.3 * n) + after;
+    const turn = this.clack ? (1 - after / total) / n : 1;
     const [gather, out0] = this.clack ? [0.44 * turn, 0.5 * turn] : [0.42, 0.45];
-    if (this.clack) this.durationOverride = Math.max(OP_DURATION.dissolve, 2.3 * n);
+    if (this.clack) this.durationOverride = total;
     let lastCharge = 0;
     for (let k = 0; k < n; k++) {
       const units = this.latticeUnits(lattice);
@@ -2815,7 +3103,8 @@ class Ctx {
         }
         const pose = this.waterPose(water, tg);
         const late = this.clack ? (0.12 * turn * shell.length) / Math.max(1, targets.length - 1) : 0;
-        this.moveGroup(water, pose.pivot, [pose.pivot, pose.goal], pose.rot, k * (this.clack ? turn : 0) + late, k * (this.clack ? turn : 0) + gather - (this.clack ? 0.12 * turn - late : 0), 1, 'pull');
+        const early = this.weight ? Math.min(k, 0.4) * turn : 0;
+        this.moveGroup(water, pose.pivot, [pose.pivot, pose.goal], pose.rot, k * (this.clack ? turn : 0) + late - early, k * (this.clack ? turn : 0) + gather - (this.clack ? 0.12 * turn - late : 0), 1, 'pull');
         shell.push(anchorOf(this.w, water));
       }
       this.w.attached.set(pick, shell);
@@ -2861,7 +3150,7 @@ class Ctx {
         goal = add(start, scale(direction, reach));
         if (this.clack) {
           goal = this.clearSpot(held, start, direction, lattice);
-          this.moveGroup(held, start, [start, goal], 0, k * turn + out0, k * turn + turn, 1, 'push');
+          this.moveGroup(held, start, [start, goal], 0, k * turn + out0, this.weight ? Math.min(1, k * turn + out0 + 2 / total) : k * turn + turn, 1, 'push');
         } else this.moveGroup(held, start, [start, goal], 0, 0.45, 1);
         [...held, ...lattice].forEach((id) => this.causalMotion.add(id));
       } else this.moveGroup(this.group(unit), start, path, 0, 0.45, 1);
@@ -3178,7 +3467,8 @@ class Ctx {
       to.occupant = id;
       const at = this.w.atoms.get(id)!;
       const start = { x: at.x, y: at.y };
-      this.moveGroup([id], start, this.ionPath(start, to, srcFace, dstFace), 0, 0.06 + i * 0.05, Math.min(0.95, 0.8 + i * 0.03));
+      if (this.weight) this.ionRun(id, start, to, srcFace, dstFace, 0.06 + i * 0.05, Math.min(0.95, 0.86 + i * 0.03));
+      else this.moveGroup([id], start, this.ionPath(start, to, srcFace, dstFace), 0, 0.06 + i * 0.05, Math.min(0.95, 0.8 + i * 0.03));
       // In graphite the ion takes an electron from the wire; leaving it, it gives one back.
       at.rad = charging ? 1 : 0;
       this.A.trails.push(id);
@@ -3189,6 +3479,20 @@ class Ctx {
     // The lithium gains its electron as it arrives (charging) or gives it up as it leaves (discharging).
     const sw = charging ? 0.9 : 0.1;
     this.A.phase = { b0: sw - 0.1, b1: sw, c0: 0 };
+  }
+
+  /** CompileOptions.weight: let go by one electrode, knocked across the electrolyte, and drawn into a gap of the other. */
+  ionRun(id: string, start: Vec, to: Vec, srcFace: number, dstFace: number, t0: number, t1: number): void {
+    const B = this.stage.battery!;
+    const dir = Math.sign(dstFace - srcFace);
+    const region = this.region('electrolyte');
+    const exit = { x: srcFace + dir * 34, y: start.y };
+    const cross = { x: B.separatorX, y: clamp(lerp(start.y, to.y, 0.5) + this.rng.range(-40, 40), B.top + 30, B.bottom - 30) };
+    const entry = { x: dstFace - dir * 30, y: to.y };
+    const at = (u: number): number => lerp(t0, t1, u);
+    this.moveGroup([id], start, [start, exit], 0, t0, at(0.2), 1, 'push');
+    this.jostle([id], [exit, cross, entry], at(0.2), at(0.72), region, 0, 0.7);
+    this.moveGroup([id], entry, [entry, to], 0, at(0.72), t1, 1, 'pull');
   }
 
   batteryMode: string | null = null;
@@ -3216,7 +3520,8 @@ class Ctx {
       const spot = { x: B.anodeFace + 22 + layer * 34, y: B.top + 70 + (k % rows) * gap + (layer % 2 ? gap / 2 : 0) };
       const at = this.w.atoms.get(id)!;
       const start = { x: at.x, y: at.y };
-      this.moveGroup([id], start, this.ionPath(start, spot, B.cathodeFace, B.anodeFace), 0, 0.06 + i * 0.05, Math.min(0.95, 0.8 + i * 0.03));
+      if (this.weight) this.ionRun(id, start, spot, B.cathodeFace, B.anodeFace, 0.06 + i * 0.05, Math.min(0.95, 0.86 + i * 0.03));
+      else this.moveGroup([id], start, this.ionPath(start, spot, B.cathodeFace, B.anodeFace), 0, 0.06 + i * 0.05, Math.min(0.95, 0.8 + i * 0.03));
       at.sei = true;
       this.A.trails.push(id);
       this.focus([id]);
@@ -3226,7 +3531,7 @@ class Ctx {
         const ec = solvent.shift()!;
         const c = centerOf(this.w, ec);
         const goal = { x: spot.x + 30, y: spot.y };
-        this.moveGroup(ec, c, [c, lerpV(c, goal, 0.5), goal], this.rng.range(-1.5, 1.5), 0.25, 0.8);
+        this.moveGroup(ec, c, [c, lerpV(c, goal, 0.5), goal], this.rng.range(-1.5, 1.5), 0.25, 0.8, 1, this.weight ? 'pull' : undefined);
         for (const x of ec) this.w.atoms.get(x)!.gone = true;
       }
     }
@@ -4055,10 +4360,12 @@ class Ctx {
             if (hopProgress(phase, 0, count, mid, this.instant) <= 0.02) lo = mid;
             else hi = mid;
           }
-          const samples = [...new Set([lo, phase.b0, phase.b1, 0.90, ...Array.from({ length: 401 }, (_, i) => i / 400)])].sort((a, b) => a - b);
+          const still = this.weight ? 0.8 : 0.90;
+          const off = this.weight ? flung(dist(start, goal), (still - phase.b1) * this.secs) : this.clack ? pushed : gentle;
+          const samples = [...new Set([lo, phase.b0, phase.b1, still, ...Array.from({ length: 401 }, (_, i) => i / 400)])].sort((a, b) => a - b);
           for (const t of samples) {
             const gone = hops.reduce((sum, _, j) => sum + clamp((hopProgress(phase, j, count, t, this.instant) - 0.02) / 0.98, 0, 1), 0) / count;
-            const drift = (this.clack ? pushed : gentle)(clamp((t - phase.b1) / Math.max(1e-9, 0.90 - phase.b1), 0, 1));
+            const drift = off(clamp((t - phase.b1) / Math.max(1e-9, still - phase.b1), 0, 1));
             const fraction = (4 / Math.max(4, dist(start, goal))) * gone;
             tr.push({ t, ...lerpV(start, goal, fraction + (1 - fraction) * drift) });
           }
@@ -4066,7 +4373,7 @@ class Ctx {
           Object.assign(at, goal);
         } else if (this.clack) this.moveGroup([at.id], start, [start, goal], 0, 0.14, 0.62, 1, 'push');
         else this.moveGroup([at.id], start, [start, goal], 0, 0, 0.6);
-        if (this.freeSolvent().length) this.hydrate([at.id], hops.length ? 0.90 : 0.6, 1);
+        if (this.freeSolvent().length) this.hydrate([at.id], hops.length ? (this.weight ? 0.68 : 0.90) : 0.6, 1);
         [...this.group([at.id]), ...lat].forEach((id) => this.causalMotion.add(id));
       });
     } else {
@@ -4107,6 +4414,20 @@ class Ctx {
       for (let i = 1; i < left.length; i++) if (dist(centerOf(this.w, left[i]), slot) < dist(centerOf(this.w, left[bi]), slot)) bi = i;
       plan.push({ comp: left.splice(bi, 1)[0], slot });
     }
+    if (this.weight) {
+      // No molecule goes across the water for a place that another is next to: two swap as long as that shortens the farther way.
+      const o = (c: string[]) => centerOf(this.w, c);
+      for (let pass = 0, changed = true; changed && pass < 40; pass++) {
+        changed = false;
+        for (const p of plan) for (const q of plan) {
+          const far = (c: string[], s: Vec) => dist(o(c), s) ** 2;
+          if (far(p.comp, q.slot) + far(q.comp, p.slot) < far(p.comp, p.slot) + far(q.comp, q.slot) - 1) {
+            [p.comp, q.comp] = [q.comp, p.comp];
+            changed = true;
+          }
+        }
+      }
+    }
     // Work out final orientations on a scratch copy, then animate there.
     const before = new Map(plan.flatMap((p) => p.comp.map((id) => [id, { x: this.w.atoms.get(id)!.x, y: this.w.atoms.get(id)!.y }] as const)));
     for (const { comp, slot } of plan) {
@@ -4116,6 +4437,17 @@ class Ctx {
     }
     orientWaters(this.w, plan.map((p) => p.comp), 3);
     const ids: string[] = [];
+    // (Weight: the ice grows. One after another, from the middle out, a molecule is caught by what has already set.
+    // Whoever still stands where it is to go is caught first.)
+    const turns = new Map<string[], number>();
+    if (this.weight) {
+      const seat = new Map(plan.map((p) => [p, before.get(p.comp.find((id) => this.w.atoms.get(id)!.el === 'O')!)!]));
+      const waiting = [...plan];
+      while (waiting.length) {
+        const i = Math.max(0, waiting.findIndex((p) => !waiting.some((q) => q !== p && dist(seat.get(q)!, p.slot) < 24)));
+        turns.set(waiting.splice(i, 1)[0].comp, turns.size);
+      }
+    }
     for (const { comp } of plan) {
       const O = comp.map((id) => this.w.atoms.get(id)!).find((x) => x.el === 'O')!;
       const Hs = comp.map((id) => this.w.atoms.get(id)!).filter((x) => x.el === 'H');
@@ -4130,7 +4462,10 @@ class Ctx {
         this.w.atoms.get(id)!.y = p.y;
       }
       const rot = signedAng(angleOf(bis0), angleOf(bis1));
-      this.moveGroup(comp, b0, [b0, finalPos.get(O.id)!], rot, 0.05, 0.95);
+      if (this.weight) {
+        const t0 = 0.05 + (0.72 * turns.get(comp)!) / Math.max(1, plan.length - 1);
+        this.moveGroup(comp, b0, [b0, finalPos.get(O.id)!], rot, t0, t0 + 0.2, 1, 'pull');
+      } else this.moveGroup(comp, b0, [b0, finalPos.get(O.id)!], rot, 0.05, 0.95);
       // moveGroup turns about O, which reproduces the scratch orientation.
       ids.push(...comp);
     }
@@ -4145,13 +4480,29 @@ class Ctx {
     if (!ice?.length) this.fail('녹을 얼음이 없어요. 먼저 freeze로 얼려 주세요.');
     const comps = allComponents(this.w).filter((c) => c.some((x) => ice.includes(x)));
     this.w.crystals.delete('ice');
-    for (const comp of comps) {
+    // (Weight: shaken loose one after another, from the outside in.)
+    const middle = regionCenter(r);
+    if (this.weight) comps.sort((p, q) => dist(centerOf(this.w, q), middle) - dist(centerOf(this.w, p), middle));
+    const taken: Vec[] = [];
+    for (const [i, comp] of comps.entries()) {
       const start = centerOf(this.w, comp);
-      const goal = {
+      const spot = (): Vec => ({
         x: clamp(start.x + this.rng.range(-70, 70), r.x + 30, r.x + r.w - 30),
         y: clamp(start.y + this.rng.range(-70, 70), r.y + 30, r.y + r.h - 30),
-      };
-      this.moveGroup(comp, start, this.wander(start, goal, r, 0.4), this.rng.range(-2, 2), 0.05, 1);
+      });
+      let goal = spot();
+      if (this.weight) {
+        const room = (p: Vec) => Math.min(58, ...taken.map((q) => dist(p, q)));
+        for (let n = 0; n < 24 && room(goal) < 58; n++) {
+          const other = spot();
+          if (room(other) > room(goal)) goal = other;
+        }
+        taken.push(goal);
+      }
+      if (this.weight) {
+        const t0 = 0.06 + (0.5 * i) / Math.max(1, comps.length - 1);
+        this.jostle(comp, [start, goal], t0, Math.min(1, t0 + 0.4), r, this.rng.range(-2, 2), 0.6);
+      } else this.moveGroup(comp, start, this.wander(start, goal, r, 0.4), this.rng.range(-2, 2), 0.05, 1);
     }
     this.w.temp[r.name] = 1.6;
   }
@@ -4163,25 +4514,53 @@ class Ctx {
     const air = this.stage.regions.air;
     const k = a[0] && /^\d+$/.test(a[0]) ? clamp(parseInt(a[0], 10), 2, 6) : 3;
     const x = this.rng.range(water.x + 120, water.x + water.w - 120);
-    const start = { x, y: water.y + water.h - 70 };
-    const top = { x: x + this.rng.range(-20, 20), y: S + 26 };
-    this.A.bubbles.push({ p0: start, p1: top, r: 38, t0: 0, t1: 0.85 });
+    // (Weight: room in the bubble for the molecules in it, side by side.)
+    const ring = this.weight ? 25 / Math.sin(Math.PI / k) : 14;
+    const size = this.weight ? ring + 30 : 38;
+    const start = { x, y: water.y + water.h - (this.weight ? size + 24 : 70) };
+    const top = { x: x + this.rng.range(-20, 20), y: S + (this.weight ? size - 8 : 26) };
+    // (Weight: the bubble is lifted, slowly and then faster, and bursts early enough for what was in it to fly.)
+    const burst = this.weight ? 0.66 : 0.85;
+    this.A.bubbles.push({ p0: start, p1: top, r: size, t0: 0, t1: burst, ...(this.weight ? { lifted: true } : {}) });
     const pool = allComponents(this.w)
       .filter((c) => this.w.atoms.get(c[0])!.crowd && formulaOf(this.w, c) === 'H2O' && centerOf(this.w, c).y > S)
       .sort((p, q) => dist(centerOf(this.w, p), start) - dist(centerOf(this.w, q), start))
       .slice(0, k);
     // Timed to the bubble: gather while it grows, rise with it, then escape when it bursts.
-    const riseStart = 0.3 * 0.85;
+    const riseStart = 0.3 * burst;
+    const slots = pool.map((_, i) => fromAngle((2 * Math.PI * i) / k - (this.weight ? Math.PI / 2 : 0), ring));
+    if (this.weight) {
+      // (Each to the side of the bubble it comes from, not across the others.)
+      const way = (i: number, j: number) => dist(centerOf(this.w, pool[i]), add(start, slots[j])) ** 2;
+      for (let again = true; again; ) {
+        again = false;
+        for (let i = 0; i < pool.length; i++) for (let j = i + 1; j < pool.length; j++) {
+          if (way(i, j) + way(j, i) >= way(i, i) + way(j, j) - 1) continue;
+          [slots[i], slots[j]] = [slots[j], slots[i]];
+          again = true;
+        }
+      }
+    }
+    // (And out of it to the side it is on.)
+    const rank = slots.map((s, i) => slots.filter((o, j) => o.x < s.x - 0.5 || (Math.abs(o.x - s.x) <= 0.5 && j < i)).length);
     pool.forEach((comp, i) => {
       this.detach(comp);
       const c = centerOf(this.w, comp);
-      const off = fromAngle((2 * Math.PI * i) / k, 14);
+      const off = slots[i];
       const goal = { x: clamp(x + this.rng.range(-200, 200), air.x + 40, air.x + air.w - 40), y: this.rng.range(air.y + 40, S - 90) };
-      this.moveGroup(comp, c, [c, add(start, off)], this.rng.range(-2, 2), 0, riseStart);
       const p1 = add(start, off);
-      this.moveGroup(comp, p1, [p1, add(top, off)], 0, riseStart, 0.85);
       const p2 = add(top, off);
-      this.moveGroup(comp, p2, [p2, add(top, { x: off.x * 2, y: -60 }), goal], this.rng.range(-2, 2), 0.85, 1);
+      if (this.weight) {
+        // Torn off its neighbours into the growing hole, up with it, and out as it bursts.
+        this.moveGroup(comp, c, [c, p1], this.rng.range(-2, 2), 0.02 + 0.03 * i, riseStart, 1, 'push');
+        this.moveGroup(comp, p1, [p1, p2], 0.6 * (i % 2 ? 1 : -1), riseStart, burst, 1, (u) => bubbleRise(u, true));
+        const fan = { x: clamp(top.x + (rank[i] - (k - 1) / 2) * (300 / k) + this.rng.range(-25, 25), air.x + 40, air.x + air.w - 40), y: goal.y };
+        this.moveGroup(comp, p2, [p2, fan], this.rng.range(-3, 3), burst, 1, 1, 'push');
+      } else {
+        this.moveGroup(comp, c, [c, p1], this.rng.range(-2, 2), 0, riseStart);
+        this.moveGroup(comp, p1, [p1, p2], 0, riseStart, 0.85);
+        this.moveGroup(comp, p2, [p2, add(top, { x: off.x * 2, y: -60 }), goal], this.rng.range(-2, 2), 0.85, 1);
+      }
       this.focusMol(comp);
     });
   }
@@ -4534,6 +4913,16 @@ class Ctx {
     const region = this.region(down ? m.inside : m.outside);
     let goal = this.freePoint(region, 36, 50) ?? randomInRegion(region, this.rng);
     goal = { x: clamp(x + this.rng.range(-spread, spread), region.x + 40, region.x + region.w - 40), y: goal.y };
+    if (this.weight) {
+      // Beyond the mouth, not back against the membrane, and clear of what else is dissolved there.
+      const there = [...this.w.atoms.values()].filter((a) => !a.gone && (!a.crowd || this.A.tracks.has(a.id)));
+      let best = -Infinity;
+      for (let i = 0; i < 30; i++) {
+        const p = { x: clamp(x + this.rng.range(-spread, spread), region.x + 46, region.x + region.w - 46), y: this.rng.range(region.y + 46, region.y + region.h - 46) };
+        const room = Math.min(90, ...there.map((a) => dist(a, p) - element(a.el).r)) + Math.min(70, Math.abs(p.y - (down ? m.y1 : m.y0))) * 0.5;
+        if (room > best) [best, goal] = [room, p];
+      }
+    }
     return [start, { x, y: near }, { x, y: (m.y0 + m.y1) / 2 }, { x, y: far }, goal];
   }
 
@@ -4587,9 +4976,37 @@ class Ctx {
     this.detach(comp); // the water shell stays at the mouth
     const path = this.crossPath(c, ch ? ch.x : c.x, to);
     const t0 = n > 1 ? (i / n) * 0.55 : 0;
-    this.moveGroup(comp, c, path, 0, t0, n > 1 ? t0 + 0.45 : 1);
+    if (this.weight) {
+      const enter = n > 1 ? lerp(0.32, 0.72, i / (n - 1)) : 0.56;
+      this.passThrough(comp, path, !!ch, enter, Math.min(1, enter + (n > 1 ? 0.34 : 0.44)));
+    }
+    else this.moveGroup(comp, c, path, 0, t0, n > 1 ? t0 + 0.45 : 1);
     this.A.trails.push(anchorOf(this.w, comp));
     this.focusMol(comp);
+  }
+
+  /**
+   * CompileOptions.weight: a particle goes through the membrane. It wanders, knocked about, until it is near
+   * the mouth of a channel; that catches it, and it is through at once and stopped by the water beyond.
+   * One that needs no channel is knocked through the membrane as it is through the water.
+   */
+  passThrough(comp: string[], path: Vec[], channel: boolean, enter: number, t1: number): void {
+    const [from, near, , , goal] = path;
+    if (!channel) {
+      this.jostle(comp, path, 0, t1, null, 0, 0.7);
+      return;
+    }
+    this.toMouth(comp, from, near, near, enter - 0.55 / this.secs, enter);
+    this.moveGroup(comp, near, [near, path[2], path[3], goal], 0, enter, t1, 1, 'push');
+  }
+
+  /** CompileOptions.weight: from the start of the step it wanders toward `mouth`; once near, from `caught` on, it is drawn to `site`, and is there by `t1`. */
+  toMouth(comp: string[], from: Vec, mouth: Vec, site: Vec, caught: number, t1: number): void {
+    const far = dist(from, mouth);
+    const by = far > 90 ? add(mouth, scale(norm(sub(from, mouth)), 52)) : from;
+    const region = this.region(this.sideOf(from) === 'outside' ? this.stage.membrane!.outside : this.stage.membrane!.inside);
+    if (far > 90) this.jostle(comp, [from, by], 0, caught, region);
+    this.moveGroup(comp, by, dist(mouth, site) > 1 ? [by, mouth, site] : [by, site], 0, caught, t1, 1, 'pull');
   }
 
   /** pump p 3 Na+ out 2 K+ in : active transport through a pump, one group after the other. */
@@ -4613,9 +5030,29 @@ class Ctx {
       const span = 1 / groups.length;
       const t0 = gi * span * 0.9;
       const t1 = Math.min(1, t0 + span * 1.1);
+      // (Weight: when the pump turns over for this group.)
+      const turn = groups.length > 1 ? lerp(0.38, 0.76, gi / (groups.length - 1)) : 0.48;
+      const goals: Vec[] = [];
       list.slice(0, g.n).forEach((comp, k) => {
         const c = centerOf(this.w, comp);
         this.detach(comp);
+        if (this.weight) {
+          // They are caught at their places in the pump, one after another. When all are there it turns over,
+          // and in one instant they are all on the other side.
+          const m = this.stage.membrane!;
+          const down = g.dir === 'in' ? 1 : -1;
+          const r = Math.max(...comp.map((id) => dist(this.w.atoms.get(id)!, c) + element(this.w.atoms.get(id)!.el).r));
+          const gap = Math.min(2 * r + 4, (86 - 2 * r) / Math.max(1, g.n - 1));
+          const site = { x: p.x + (k - (g.n - 1) / 2) * gap, y: (down > 0 ? m.y0 : m.y1) + down * (k % 2 ? 16 : 2) };
+          let goal = this.crossPath(c, site.x, g.dir === 'out' ? 'outside' : 'inside', 130)[4];
+          for (let i = 0; i < 12 && goals.some((q) => dist(q, goal) < 2 * r + 22); i++) goal = this.crossPath(c, site.x, g.dir === 'out' ? 'outside' : 'inside', 130 + 12 * i)[4];
+          goals.push(goal);
+          const there = turn - (0.2 + 0.24 * (g.n - 1 - k)) / this.secs;
+          this.toMouth(comp, c, { x: site.x, y: down > 0 ? m.y0 - 26 : m.y1 + 26 }, site, there - 0.5 / this.secs, there);
+          this.moveGroup(comp, site, [site, { x: site.x, y: down > 0 ? m.y1 + 26 : m.y0 - 26 }, goal], 0, turn, Math.min(1, turn + 0.4), 1, 'push');
+          this.focusMol(comp);
+          return;
+        }
         const path = this.crossPath(c, p.x + (k - (g.n - 1) / 2) * 12, g.dir === 'out' ? 'outside' : 'inside', 130);
         this.moveGroup(comp, c, path, 0, t0, t1);
         this.focusMol(comp);
@@ -4644,7 +5081,14 @@ class Ctx {
       const c = centerOf(this.w, comp);
       const t0 = (k / Math.max(1, all.length)) * 0.55;
       const path = this.crossPath(c, aq ? x + this.rng.range(-6, 6) : c.x, dest, 160);
-      this.moveGroup(comp, c, path, this.rng.range(-2, 2), t0, Math.min(1, t0 + 0.45));
+      if (this.weight) {
+        // Each has been wandering all along; one after another they happen on the way through.
+        const enter = lerp(0.24, 0.72, k / Math.max(1, all.length - 1));
+        const set = Math.max(0, enter - Math.max(0.5, dist(path[0], path[1]) / 270) / this.secs);
+        this.jostle(comp, path.slice(0, 2), set, enter, null, this.rng.range(-1, 1), 0.5);
+        this.jostle(comp, [path[1], path[3], path[4]], enter, Math.min(1, enter + 0.38), null, this.rng.range(-1, 1), 0.4);
+      }
+      else this.moveGroup(comp, c, path, this.rng.range(-2, 2), t0, Math.min(1, t0 + 0.45));
       this.focusMol(comp);
     });
   }
@@ -4730,7 +5174,7 @@ class Ctx {
       const watery = this.freeSolvent().length > 0;
       const to = this.clearSpot([pick], start, { x: e.face, y: 0 }, lattice, region, watery ? 78 : 30);
       this.moveGroup([pick], start, [start, to], 0, off, 0.78, 1, 'push');
-      if (watery) this.hydrate([pick], 0.62, 1);
+      if (watery) this.hydrate([pick], this.weight ? 0.54 : 0.62, 1);
       this.A.phase = { b0, b1, c0: b1 };
       this.A.strike = off;
     } else {
@@ -4770,16 +5214,19 @@ class Ctx {
     }
     const lattice = this.w.crystals.get(name) ?? [];
     // Spot on the plate's working face, at the row nearest the ion.
-    const faceX = Math.max(...lattice.map((id) => this.w.atoms.get(id)!.x * e.face)) * e.face;
+    // (Weight: the plate stands in the liquid. An ion behind it settles on the back, it does not go through the metal.)
+    const xs = lattice.map((id) => this.w.atoms.get(id)!.x);
+    const face = this.weight && xs.length ? Math.sign(ion.x - (Math.min(...xs) + Math.max(...xs)) / 2) || e.face : e.face;
+    const faceX = Math.max(...lattice.map((id) => this.w.atoms.get(id)!.x * face)) * face;
     const r = element(ion.el).r;
     const step = r * 2 + 2;
     const rows = lattice.map((id) => this.w.atoms.get(id)!).filter((x) => Math.abs(x.x - faceX) < 4);
     const liquidTop = region.y + 10;
     let spotY = clamp(ion.y, liquidTop + 30, e.bottom);
-    const taken = (y: number) => [...this.w.atoms.values()].some((x) => x.lattice && Math.abs(x.x - (faceX + e.face * step)) < 4 && Math.abs(x.y - y) < step * 0.8);
+    const taken = (y: number) => [...this.w.atoms.values()].some((x) => x.lattice && Math.abs(x.x - (faceX + face * step)) < 4 && Math.abs(x.y - y) < step * 0.8);
     const rowYs = rows.map((x) => x.y).filter((y) => y > liquidTop + 20).sort((p, q2) => Math.abs(p - spotY) - Math.abs(q2 - spotY));
     spotY = rowYs.find((y) => !taken(y)) ?? spotY;
-    const spot = { x: faceX + e.face * step, y: spotY };
+    const spot = { x: faceX + face * step, y: spotY };
     const start = { x: ion.x, y: ion.y };
     // Its water shell stays behind.
     if (this.clack) {
@@ -4795,7 +5242,7 @@ class Ctx {
     const plateAtom = { x: faceX, y: spotY };
     for (let i = 0; i < q; i++) {
       const p0 = add(plateAtom, { x: 0, y: -12 + 10 * i });
-      const p1 = add(spot, { x: -e.face * (r + 4), y: -6 + 8 * i });
+      const p1 = add(spot, { x: -face * (r + 4), y: -6 + 8 * i });
       const c = add(lerpV(p0, p1, 0.5), { x: 0, y: -24 - 12 * i });
       const free = { atom: ion.id, plate: name, slot: (this.w.plate[name] ?? 0) - 1 - i, dir: 'fromPlate' as const };
       this.A.arrows.push({ kind: 'single', p0, c, p1, line: this.line, free });
@@ -4824,12 +5271,19 @@ class Ctx {
         [anion, br.left, 'left'],
         [cation, br.right, 'right'],
       ] as const) {
-        const ids = this.spawn(f, this.autoName(normalizeFormula(f)), false, mouth);
+        // (Weight: they come out of the tube one after the other.)
+        const ids = this.spawn(f, this.autoName(normalizeFormula(f)), false, this.weight ? add(mouth, { x: 0, y: -40 * k }) : mouth);
         for (const id of ids) this.A.appear.add(id);
         const region = this.region(regionName);
         const goal = this.freePoint(region, 40, 60) ?? randomInRegion(region, this.rng);
         const c = centerOf(this.w, ids);
-        this.moveGroup(ids, c, this.wander(c, goal, region, 0.4), 0, 0.05, 1);
+        if (this.weight) {
+          const out = add(mouth, { x: 0, y: 14 });
+          const t = 0.06 + 0.16 * k;
+          this.moveGroup(ids, c, [c, out], 0, t, t + 0.12, 1, 'even');
+          this.jostle(ids, [out, goal], t + 0.12, 1, region, 0, 0.7);
+        }
+        else this.moveGroup(ids, c, this.wander(c, goal, region, 0.4), 0, 0.05, 1);
         this.focusMol(ids);
       }
     }
@@ -4961,7 +5415,8 @@ class Ctx {
       A.phase.c0 = this.stiff ? A.phase.b0 + now * this.reachBy.hit : A.phase.b1;
       if (A.phase.c1 !== undefined) A.phase.c1 = Math.max(A.phase.c0 + 0.2, A.phase.c1 - (was - now) - (A.phase.b1 - A.phase.c0));
     }
-    const c0 = A.phase?.c0 ?? 0, c1 = A.phase?.c1 ?? 1;
+    // (Weight: where nothing changes hands, room is made when the first thing arrives that needs it, not before.)
+    const c0 = A.phase?.c0 ?? (this.weight ? Math.min(A.strike ?? 1, this.firstHit, 0.72) : 0), c1 = A.phase?.c1 ?? 1;
     const prefix = new Map([...A.tracks].map(([id, tr]) => [id, tr.map((k) => ({ ...k }))]));
     // One event: the atoms of a molecule in which a bond is new, or has changed its order, are at
     // their new places in the instant (they clack to the new distance and ring a little), by the
@@ -4985,6 +5440,17 @@ class Ctx {
       if (b1 < 1) tr.push({ t: 1, ...end });
       A.tracks.set(id, tr);
     };
+    // (CompileOptions.weight: how far a molecule is set going decides how long the water takes to stop it, the same for all its atoms.)
+    const paces = new Map<string, Pace>();
+    const setGoing = (id: string): Pace => {
+      const known = paces.get(id);
+      if (known) return known;
+      const comp = component(this.w, id);
+      const way = Math.max(...comp.map((x) => (start.has(x) ? dist(start.get(x)!, this.w.atoms.get(x)!) : 0)));
+      const f = flung(way, (c1 - c0) * A.duration);
+      comp.forEach((x) => paces.set(x, f));
+      return f;
+    };
     for (const [id, at] of this.w.atoms) {
       const b = before.atoms.get(id);
       if (!b || handed.has(id)) continue;
@@ -5000,13 +5466,15 @@ class Ctx {
       if (old && old.at(-1)!.t > c0 + 1e-6) {
         // 전체 단계 경로를 유지하면서 끝점 보정도 같은 완만한 시간 곡선으로 더한다.
         const correction = sub(end, old.at(-1)!);
-        const tr = old.map((k) => ({ ...k, ...add(k, scale(correction, gentle(k.t / old.at(-1)!.t))) }));
+        const own = this.weight && dist(p, end) > 0.5 ? setGoing(id) : null;
+        const tr = old.map((k) => ({ ...k, ...add(k, scale(correction, own ? own((k.t - c0) / Math.max(1e-9, c1 - c0)) : gentle(k.t / old.at(-1)!.t))) }));
+        if (own && tr.at(-1)!.t < 1) for (let t = tr.at(-1)!.t + 0.01; t < 1; t += 0.01) tr.push({ t, ...add(old.at(-1)!, scale(correction, own((t - c0) / Math.max(1e-9, c1 - c0)))) });
         if (tr.at(-1)!.t < 1) tr.push({ t: 1, ...end });
         A.tracks.set(id, tr);
       } else {
         const tr = old ? old.filter((k) => k.t < c0) : [{ t: 0, x: b.x, y: b.y }];
         // With `tangible`: what the change sets moving starts at once and is slowed by the water.
-        const settle = this.tangible && A.phase ? pushed : gentle;
+        const settle = this.weight ? setGoing(id) : this.tangible && A.phase ? pushed : gentle;
         for (let i = 0; i <= 80; i++) {
           const q = lerpV(p, end, settle(i / 80));
           tr.push({ t: c0 + (c1 - c0) * i / 80, ...q });
@@ -5037,7 +5505,8 @@ class Ctx {
     }
     this.dockTurns = [];
     // 상대 원자 경로가 완성된 뒤 전달한다. 앞선 경로가 있어도 빠뜨리지 않는다.
-    const jolts: { ids: string[]; dir: Vec; hit: number; amp: number; springy: boolean }[] = [];
+    const jolts: { ids: string[]; at: () => Vec; dir: Vec; hit: number; amp: number; springy: boolean }[] = [];
+    const placeAt = (id: string, t: number) => () => (A.tracks.has(id) ? trackPos(A.tracks.get(id)!, t) : this.w.atoms.get(id)!);
     for (const [id, partner] of handed) {
       const old = prefix.get(id);
       const p = start.get(id)!;
@@ -5085,11 +5554,12 @@ class Ctx {
         const dir = norm(scale(o0, -1));
         const body = component(before, partner).filter((x) => !handed.has(x));
         const springy = this.stiff;
-        jolts.push({ ids: [...this.group(body.filter((x) => this.w.atoms.has(x))), id], dir, hit, amp: springy ? 4.2 : 3.2, springy });
+        jolts.push({ ids: [...this.group(body.filter((x) => this.w.atoms.has(x))), id], at: placeAt(partner, hit), dir, hit, amp: springy ? 4.2 : 3.2, springy });
         // Stiff: the molecule that held it was under tension too, and springs back the other way when it lets go.
         if (springy && was) {
           const held = component(before, was).filter((x) => !handed.has(x) && this.w.atoms.has(x));
-          jolts.push({ ids: this.group(held), dir: scale(dir, -1), hit: b0 + (b1 - b0) * by.snap, amp: 3, springy });
+          const off = b0 + (b1 - b0) * by.snap;
+          jolts.push({ ids: this.group(held), at: placeAt(was, off), dir: scale(dir, -1), hit: off, amp: 3, springy });
         }
         continue;
       }
@@ -5124,7 +5594,7 @@ class Ctx {
       A.tracks.set(hydrogen, tr);
     }
     this.waterTurns = [];
-    for (const j of jolts) {
+    if (!this.weight) for (const j of jolts) {
       this.sway(j.ids, (t) => {
         const x = (t - j.hit) / 0.2;
         if (x <= 0 || x >= 1) return { x: 0, y: 0 };
@@ -5139,9 +5609,15 @@ class Ctx {
         t: i / 200, ...trackPos(tr, gentle(i / 200)),
       })));
     }
+    const throwers: { ids: string[]; at: Vec; dir: Vec }[] = [];
     for (const d of this.drift) {
       const c = centerOf(this.w, d.ids);
       const delta = scale(norm(sub(c, d.from)), 60);
+      if (this.weight) {
+        // What it was thrown off by: the molecule that has the atom its own were bonded to.
+        const left = d.ids.flatMap((id) => (before.atoms.has(id) ? neighbors(before, id) : [])).map((n) => n.id).find((id) => !d.ids.includes(id) && this.w.atoms.has(id));
+        if (left) throwers.push({ ids: component(this.w, left), at: { ...this.w.atoms.get(left)! }, dir: scale(norm(delta), -1) });
+      }
       // (One event: what the reaction lets go is thrown off as it happens, not after everything has settled.)
       const t0 = event ? c0 + 0.015 : Math.max(c1, A.phase?.b1 ?? 0);
       const formedAt = new Map(d.ids.map((id) => [id, { x: this.w.atoms.get(id)!.x, y: this.w.atoms.get(id)!.y }]));
@@ -5149,7 +5625,7 @@ class Ctx {
         const at = this.w.atoms.get(id)!;
         const formed = { x: at.x, y: at.y };
         const tr = (A.tracks.get(id) ?? [{ t: 0, ...formed }]).filter((k) => k.t < t0);
-        const leave = this.tangible ? pushed : gentle;
+        const leave = this.weight ? flung(60, (1 - t0) * A.duration) : this.tangible ? pushed : gentle;
         const sw = swinging.get(id);
         const Of = sw ? formedAt.get(sw.oxygen) ?? formed : formed;
         const n = sw ? 240 : 80;
@@ -5163,8 +5639,6 @@ class Ctx {
     }
     this.drift = [];
     this.rigid = [];
-    A.after = cloneWorld(this.w);
-    if (!this.mid) A.mid = A.before;
     // The reaction happens when the electrons have arrived, unless something more particular said when.
     // (Single electrons go over one after another: when the last has arrived.)
     if (this.instant && A.phase) {
@@ -5185,6 +5659,28 @@ class Ctx {
     }
     if (this.tangible && A.phase && A.strike === undefined) A.strike = A.phase.b0 + (A.phase.b1 - A.phase.b0) * (A.arrows.some((ar) => ar.kind !== 'pair') ? 1 : 0.62);
     if (this.tangible) this.heat(before);
+    if (this.weight) {
+      // The more heat the reaction gives off, the harder everything is knocked.
+      const force = A.heat === undefined ? 1 : A.heat < 0 ? 1 + 0.5 * Math.tanh(-A.heat / 80) : 0.85;
+      for (const j of jolts) this.blow(j.ids, j.at(), j.dir, j.hit, force * (j.amp > 4 ? 1 : 0.75));
+      const at = A.strike ?? c0;
+      for (const j of throwers) this.blow(j.ids, j.at, j.dir, at, force * 0.8);
+      // A bond that breaks between what is now two molecules: each is thrown back from the other.
+      if (event && !handed.size) for (const [k, b] of before.bonds) {
+        if (this.w.bonds.has(k) || !this.w.atoms.has(b.a) || !this.w.atoms.has(b.b)) continue;
+        const [p, q] = [component(this.w, b.a), component(this.w, b.b)];
+        if (p.includes(b.b)) continue;
+        for (const [side, own, other] of [[p, b.a, b.b], [q, b.b, b.a]] as const) {
+          const way = Math.max(...side.map((x) => dist(start.get(x) ?? this.w.atoms.get(x)!, this.w.atoms.get(x)!)));
+          if (way > 12 || side.some((x) => this.causalMotion.has(x)) || throwers.some((x) => x.ids.includes(own))) continue;
+          this.blow(side, this.w.atoms.get(own)!, norm(sub(before.atoms.get(own)!, before.atoms.get(other)!)), at, force * 0.8);
+        }
+      }
+      const pushedAside = this.giveWay();
+      this.followThrough(before, (id) => handed.has(id) || pushedAside.has(id));
+    }
+    A.after = cloneWorld(this.w);
+    if (!this.mid) A.mid = A.before;
   }
 
   /** Where the heat of the reaction is reckoned from: the world before the first step whose heat is still unknown. */
@@ -5300,7 +5796,9 @@ class Ctx {
     this.hopCount.clear();
     this.lastHopLine = 0;
     // A step that only tells (a caption and no command) moves nothing: what needs room is given it by the next step that acts.
-    if (this.stepCmds.length) {
+    // (Weight: nor does one in which nothing has moved.)
+    const stirred = !this.weight || A.tracks.size > 0 || !!A.phase || this.touched.size > 0 || this.drift.length > 0 || A.appear.size > 0;
+    if (this.stepCmds.length && stirred) {
       if (!this.plannedMotion || (!A.pulls?.length && !A.phase)) separateSolutes(this);
       resolveOverlaps(this, new Set(A.focus));
       keepInside(this);
@@ -5729,12 +6227,14 @@ function resolveOverlaps(ctx: Ctx, _focus: Set<string>): void {
   const live = comps.filter((c) => !w.atoms.get(c[0])!.gone);
   const candidates = live.filter((c) => w.atoms.get(c[0])!.crowd && !c.some((x) => attached.has(x) || inLattice.has(x) || w.atoms.get(x)!.sei || ctx.causalMotion.has(x)));
   const active = ctx.layoutMovable ? [...ctx.layoutMovable].map((id) => w.atoms.get(id)).filter((a): a is Atom => !!a) : [];
+  // (CompileOptions.weight: in a step, water that no command moves gives way to what comes, when it comes: Ctx.giveWay.)
+  const later = new Set(ctx.weight && ctx.anim ? ctx.adrift().map((c) => c[0]) : []);
   const free = ctx.layoutMovable ? candidates.filter((c) => ctx.canLayout(c) || c.some((id) => {
     const a = w.atoms.get(id)!;
     return active.some((b) => !c.includes(b.id) && dist(a, b) < element(a.el).r + element(b.el).r + 18);
-  })) : candidates;
+  })) : candidates.filter((c) => !later.has(c[0]));
   if (ctx.layoutMovable) for (const c of free) for (const id of c) ctx.layoutMovable.add(id);
-  const solid = live.filter((c) => !free.includes(c)).flat();
+  const solid = live.filter((c) => !free.includes(c) && !later.has(c[0])).flat();
   const S = stage.surfaceY;
   for (let iter = 0; iter < 8; iter++) {
     let moved = false;
@@ -5778,6 +6278,58 @@ function resolveOverlaps(ctx: Ctx, _focus: Set<string>): void {
   }
 }
 
+/**
+ * CompileOptions.weight: before a scene starts, background water that still lies over something (pushed
+ * from two sides, it stays where it is) is put into the nearest place, turned as it fits, that is free.
+ */
+function partWater(ctx: Ctx): void {
+  const w = ctx.w, { surfaceY: S, membrane: mb, width, height } = ctx.stage;
+  const mid = mb ? (mb.y0 + mb.y1) / 2 : 0;
+  for (const c of ctx.adrift()) {
+    const mine = c.map((id) => w.atoms.get(id)!);
+    const own = new Set(c);
+    const from = centerOf(w, c);
+    const near = [...w.atoms.values()].filter((a) => !a.gone && !own.has(a.id) && dist(a, from) < 150);
+    const over = (at: Vec, turn: number, room: number) => {
+      let sum = 0;
+      for (const a of mine) {
+        const p = add(at, rotate(sub(a, from), turn));
+        for (const b of near) sum += Math.max(0, element(a.el).r + element(b.el).r + room - dist(p, b));
+      }
+      return sum;
+    };
+    if (over(from, 0, -3) === 0) continue;
+    let best = { cost: 6 * over(from, 0, 3), at: from, turn: 0 };
+    for (let r = 6; r <= 72; r += 6) for (let k = 0; k < 16; k++) {
+      const at = add(from, fromAngle((k * Math.PI) / 8, r));
+      if (at.x < 30 || at.x > width - 30 || at.y < 30 || at.y > height - 30) continue;
+      if (S !== undefined && (from.y > S ? at.y < S + 18 : at.y > S - 18)) continue;
+      if (mb && (from.y < mid ? at.y > mb.y0 - 22 : at.y < mb.y1 + 22)) continue;
+      for (const turn of [0, 0.5, -0.5, 1, -1]) {
+        const cost = 6 * over(at, turn, 3) + 0.3 * r + 3 * Math.abs(turn);
+        if (cost < best.cost - 1e-6) best = { cost, at, turn };
+      }
+    }
+    for (const [a, p] of mine.map((a) => [a, add(best.at, rotate(sub(a, from), best.turn))] as const)) Object.assign(a, p);
+  }
+}
+
+/**
+ * Falls onto water that draws it: faster and faster over the first `part` of the way, to the
+ * surface, and under it slowed until it is still. The speed does not jump where it goes in.
+ */
+function plunged(part: number): Pace {
+  const k = 1 - DRAWN_FROM ** 3;
+  const into = 0.66;
+  const speed = (part * k) / (3 * (1 - DRAWN_FROM) * DRAWN_FROM ** 2 * into);
+  const tau = Math.max(0.02, (1 - part) / speed);
+  return (u) => {
+    const t = clamp(u, 0, 1);
+    if (t < into) return (part * (1 - Math.cbrt(1 - (k * t) / into))) / (1 - DRAWN_FROM);
+    return part + ((1 - part) * (1 - Math.exp(-(t - into) / tau))) / (1 - Math.exp(-(1 - into) / tau));
+  };
+}
+
 /** 이동 전체에서 출발·도착 속도와 가속도를 0으로 만드는 진행률이다. */
 function gentle(t: number): number {
   const u = clamp(t, 0, 1);
@@ -5793,6 +6345,8 @@ function gentle(t: number): number {
  *  - 'even': starts and stops alike (a turn on the spot).
  */
 type Feel = 'pull' | 'push' | 'glide' | 'even';
+/** The fraction of the way after a fraction of the time. */
+type Pace = (u: number) => number;
 
 /** The part of a pull's time after which the two have met. */
 const PULL_MEET = 0.8;

@@ -79,6 +79,12 @@ const SCENES: { id: string; name: string; src: string }[] = [
   { id: 'radical', name: '라디칼', src: chapter('radical') },
   { id: 'solid', name: '침전', src: SOLID },
   { id: 'metal', name: '금속 조각', src: METAL },
+  { id: 'diffuse', name: '확산', src: chapter('diffusion') },
+  { id: 'evap', name: '증발', src: chapter('evaporation') },
+  { id: 'boil', name: '끓음', src: chapter('boiling') },
+  { id: 'ice', name: '얼음', src: chapter('ice') },
+  { id: 'membrane', name: '세포막', src: chapter('membrane') },
+  { id: 'osmosis', name: '삼투', src: chapter('osmosis') },
 ];
 
 const app = document.getElementById('app')!;
@@ -95,7 +101,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>새 기호와 움직임: 이온·고체·금속도 끌려가 한순간에 붙음</small>
+        <figcaption>검토할 방식 <small>무게가 있는 움직임: 무거우면 덜 밀리고, 튕긴 것은 물에 걸려 멈추고, 둘레의 물은 밀려야 비켜섬</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -119,15 +125,16 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (the look settled on in November 2026), or an older way.
+// Left: the state just before the change under review (the same marks, without weight), or an older way.
 const setLeft = (v: string) => {
   const which = v === 'lines' || v === 'pairs' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
-  oldStage.look = which === 'prev' ? 'force' : 'color';
+  oldStage.look = which === 'prev' ? 'clear' : 'color';
+  oldStage.weight = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. The same laws, drawn to be read at a glance (docs/plan/depiction.md 2.10).
+// Right: under review. The same marks and laws, and things have weight (docs/plan/depiction.md 2.11).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

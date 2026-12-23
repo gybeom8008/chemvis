@@ -43,6 +43,8 @@ export class Stage {
   style: 'lines' | 'pairs' = 'pairs';
   /** How atoms and charge look: element colours and badges, or plain atoms with charge as light. */
   look: Look = 'color';
+  /** Things have weight (CompileOptions.weight). Off: as it was before that. */
+  weight = true;
   /** Which colour means which charge (glow look). */
   palette: 'red-positive' | 'red-negative' = 'red-positive';
   /** Runs after each drawn frame. */
@@ -75,6 +77,7 @@ export class Stage {
       encounter: pairs && (this.look === 'meet' || forced),
       instant: pairs && forced,
       clack: pairs && this.look === 'clear',
+      weight: pairs && this.look === 'clear' && this.weight,
     });
     if (res.timeline) {
       this.src = src;

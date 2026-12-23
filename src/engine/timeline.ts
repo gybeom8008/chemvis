@@ -20,17 +20,25 @@ export function trackAt(kf: Keyframe[], t: number): Vec {
   if (t <= kf[0].t) return kf[0];
   const last = kf[kf.length - 1];
   if (t >= last.t) return last;
-  for (let i = 1; i < kf.length; i++) {
-    if (t <= kf[i].t) {
-      const a = kf[i - 1], b = kf[i];
-      const span = b.t - a.t;
-      let u = span < 1e-9 ? 1 : (t - a.t) / span;
-      if (b.ease === 'snap') u = 1 - Math.pow(1 - u, 3);
-      else if (b.ease) u = smooth(u);
-      return { x: lerp(a.x, b.x, u), y: lerp(a.y, b.y, u) };
-    }
+  // The first keyframe that is not before t (there may be hundreds, and this is asked for every atom in every frame).
+  let lo = 1, hi = kf.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (kf[mid].t < t) lo = mid + 1;
+    else hi = mid;
   }
-  return last;
+  const a = kf[lo - 1], b = kf[lo];
+  const span = b.t - a.t;
+  let u = span < 1e-9 ? 1 : (t - a.t) / span;
+  if (b.ease === 'snap') u = 1 - Math.pow(1 - u, 3);
+  else if (b.ease) u = smooth(u);
+  return { x: lerp(a.x, b.x, u), y: lerp(a.y, b.y, u) };
+}
+
+/** How far up a vapour bubble is after the fraction u of its rise. `lifted`: it starts slowly and is soon at its full speed. */
+export function bubbleRise(u: number, lifted = false): number {
+  const x = clamp(u, 0, 1);
+  return lifted ? Math.pow(x, 1.6) : smooth(x);
 }
 
 /**
@@ -270,7 +278,7 @@ export interface StepAnim {
   /** Electrons running along the external wire (electrode stage). */
   wires: { path: Vec[]; count: number; t0: number; t1: number; from?: string; to?: string }[];
   /** Vapour bubbles rising through a liquid (boiling). */
-  bubbles: { p0: Vec; p1: Vec; r: number; t0: number; t1: number }[];
+  bubbles: { p0: Vec; p1: Vec; r: number; t0: number; t1: number; /** Lifted by the water, not carried (bubbleRise). */ lifted?: boolean }[];
   /** Bonds that change part-way through a step (collective mode): order 0 removes the bond. */
   events: { t: number; a: string; b: string; order: number }[];
   /** Molecule counts over the step (collective mode). */

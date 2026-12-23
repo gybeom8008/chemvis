@@ -5,6 +5,7 @@
 import '../render/stage.css';
 import './compare.css';
 import { CHAPTERS, sceneOf } from '../tutorial/chapters';
+import { prettyText } from '../chem/format';
 import { icon } from '../ui/icons';
 import { Stage } from './stage';
 import { PAIRS_LAW, pairsKeyRows, type Palette } from '../ui/pairs-key';
@@ -94,7 +95,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>모든 반응이 한 사건: 버티다가 한순간에 전자·원자·전하·열이 함께 바뀜</small>
+        <figcaption>검토할 방식 <small>새 기호와 움직임: 이온·고체·금속도 끌려가 한순간에 붙음</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -118,18 +119,17 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (stiff hand-over; molecules flown to each other), or an older way.
+// Left: the state just before the change under review (the look settled on in November 2026), or an older way.
 const setLeft = (v: string) => {
   const which = v === 'lines' || v === 'pairs' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
-  oldStage.look = which === 'prev' ? 'meet' : 'color';
+  oldStage.look = which === 'prev' ? 'force' : 'color';
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. Two that react start near each other, turn where they are and are drawn
-// together (nothing flies across or goes round); the pair that takes an atom does not stretch.
+// Right: under review. The same laws, drawn to be read at a glance (docs/plan/depiction.md 2.10).
 newStage.style = 'pairs';
-newStage.look = 'force';
+newStage.look = 'clear';
 
 // Which colour means which charge. The choice is kept for the next visit.
 const keyBox = $('.key');
@@ -164,7 +164,7 @@ let scrubbing = false;
 function paint(): void {
   const p = newStage.player;
   const step = newStage.tl?.steps[p.k];
-  say.textContent = step?.text ?? '';
+  say.textContent = prettyText(step?.text ?? '');
   prevBtn.disabled = p.onFirst;
   nextBtn.querySelector('span')!.textContent = p.onLast ? '처음부터' : '다음';
 }

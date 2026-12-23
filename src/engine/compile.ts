@@ -278,6 +278,14 @@ export interface CompileOptions {
    * little), what is let go is thrown off, the charge changes and the heat flashes (StepAnim.instant).
    */
   instant?: boolean;
+  /**
+   * With `instant`: the same for what changes places without a change of bonds. Ions and water, ions
+   * that make a solid, an ion and a metal or clay surface: they are drawn to each other (slowly, then
+   * faster and faster), touch in an instant and ring; what is pulled out or pushed off its place holds
+   * until the instant and is then thrown off. Nothing slides into its place, and nothing leaves before
+   * what makes it leave has happened (an atom leaves an electrode once its electrons have gone).
+   */
+  clack?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -313,6 +321,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.reach = !ctx.tangible || !opts.reach ? false : opts.reach === 'stiff' || opts.reach === 'firm' ? opts.reach : 'soft';
   ctx.encounter = !!ctx.reach && !!opts.encounter;
   ctx.instant = ctx.encounter && !!opts.instant;
+  ctx.clack = ctx.instant && !!opts.clack;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -383,6 +392,9 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
  */
 type Nearer = Map<string, { by: Vec; turn: number }>;
 
+/** How much a pose lies over other atoms (no further than `limit`), and the atoms it looks at. */
+type PosePenalty = ((pose: Map<string, Vec>, limit?: number) => number) & { ids: string[] };
+
 /** Shared step processing; legacy compile retains its original seed, layout and diagnostics. */
 function compileSteps(ctx: Ctx, input: StepAst[]): StepAnim[] {
   const steps: StepAnim[] = [];
@@ -416,6 +428,7 @@ function compileSteps(ctx: Ctx, input: StepAst[]): StepAnim[] {
     ctx.mid = null;
     ctx.touched = new Set();
     ctx.causalMotion.clear();
+    ctx.shedTo = [];
     ctx.afterCommands = [];
     ctx.batteryMode = null;
     ctx.upcoming = input[index + 1]?.cmds ?? [];
@@ -494,6 +507,8 @@ class Ctx {
   encounter = false;
   /** See CompileOptions.instant. */
   instant = false;
+  /** See CompileOptions.clack. */
+  clack = false;
   /**
    * How a move covers its way in time. Without `tangible` every move starts and stops gently.
    * With it the way is covered as the force behind the move would have it (see Feel).
@@ -502,6 +517,7 @@ class Ctx {
   pace(feel: Feel | undefined, length: number): (u: number) => number {
     if (!this.plannedMotion) return smooth;
     if (!this.tangible) return gentle;
+    if (feel === 'pull' && this.clack) return drawn(length);
     if (feel === 'pull') {
       const give = Math.min(0.04, 5 / Math.max(1, length));
       return (u) => pulled(u, give);
@@ -777,8 +793,11 @@ class Ctx {
         const ids = this.spawn(formula, name, false, { x: 0, y: 0 });
         this.adsorbNew(ids, placement.region);
       } else {
-        const p = this.placementPoint(placement, i, names.length);
-        const ids = this.spawn(formula, name, false, p);
+        let ids: string[];
+        if (this.clack && placement.kind === 'region' && !placement.exact) {
+          ids = this.spawn(formula, name, false, { x: 0, y: 0 });
+          this.putDown(ids, placement.region);
+        } else ids = this.spawn(formula, name, false, this.placementPoint(placement, i, names.length));
         if (inStep && this.anim) for (const id of ids) this.anim.appear.add(id);
       }
     });
@@ -830,6 +849,30 @@ class Ctx {
       return { x: c.x + (i - (n - 1) / 2) * 80, y: c.y };
     }
     return this.freePoint(pl.region, 40, 60) ?? randomInRegion(pl.region, this.rng);
+  }
+
+  /** A new body goes to a random place in a region where there is room for the whole of it (CompileOptions.clack). */
+  putDown(ids: string[], r: Region): void {
+    const c = centerOf(this.w, ids);
+    const size = Math.max(...ids.map((id) => dist(this.w.atoms.get(id)!, c) + element(this.w.atoms.get(id)!.el).r));
+    const others = [...this.w.atoms.values()].filter((a) => !ids.includes(a.id));
+    const inset = Math.min(size + 14, r.w / 2 - 1, r.h / 2 - 1);
+    let best = { p: regionCenter(r), room: -Infinity };
+    for (let tries = 0; tries < 160 && best.room < 0; tries++) {
+      const p = randomInRegion(r, this.rng, inset);
+      let room = Infinity;
+      // (Water of the crowd can be pushed aside a little; what else is there cannot.)
+      for (const a of others) room = Math.min(room, dist(a, p) - element(a.el).r - (a.crowd ? Math.max(40, size - 8) : size + 26));
+      for (const e of Object.values(this.stage.electrodes ?? {})) if (p.y < e.bottom + 44 + size) room = Math.min(room, Math.abs(p.x - e.x) - 34 - size - 12);
+      if (this.stage.grains && this.inGrain(p, 40)) room -= 100;
+      for (const pl of this.stage.plates ?? []) {
+        const u = fromAngle(pl.angle);
+        const along = clamp((p.x - pl.center.x) * u.x + (p.y - pl.center.y) * u.y, -pl.length / 2, pl.length / 2);
+        room = Math.min(room, dist(p, add(pl.center, scale(u, along))) - Math.max(40, size + 14));
+      }
+      if (room > best.room) best = { p, room };
+    }
+    for (const id of ids) shift(this.w.atoms.get(id)!, sub(best.p, c));
   }
 
   /** Random point in a region, away from existing atoms. */
@@ -2156,7 +2199,10 @@ class Ctx {
       const nb = neighbors(this.w, root).map((n) => ({ n, size: branch(root, n.id)?.length ?? 0 })).sort((p, q) => q.size - p.size)[0];
       return nb && nb.size ? signedAng(angleOf(sub(A(nb.n.id), A(root))), slot(nb.n)) : 0;
     };
-    const lay = (alpha: number, m: number) => {
+    const near = (x: string, y: string) => neighbors(this.w, x).some((n) => n.id === y || neighbors(this.w, n.id).some((k) => k.id === y));
+    const apart = all.flatMap((x, i) => all.slice(i + 1).map((y): [string, string] => [x, y]))
+      .filter(([x, y]) => !(x === carbon && y === nitrogen) && !near(x, y));
+    const lay = (alpha: number, m: number, bend = 0) => {
       restore();
       const ops1: Op[] = [], ops2: Op[] = [];
       const slotC = (n: { id: string; order: number }) => alpha + m * (n.id === oxygen ? Math.PI / 2 : n.order === 2 ? 0 : -Math.PI / 3);
@@ -2165,29 +2211,33 @@ class Ctx {
       for (const n of nbC) turnTo(ops1, carbon, n.id, slotC(n), n.id !== oxygen && n.order === 1);
       const oldH = neighbors(this.w, oxygen).find((n) => n.id !== carbon)!.id;
       turnTo(ops1, oxygen, oldH, alpha + m * 14.5 * Math.PI / 180, false);
-      const slotN = (n: { id: string }) => alpha + (n.id === hydrogen ? m * Math.PI / 2 : A(n.id).el === 'H' ? -m * Math.PI / 2 : Math.PI);
+      const slotN = (n: { id: string }) => alpha + (n.id === hydrogen ? m * Math.PI / 2 : A(n.id).el === 'H' ? -m * Math.PI / 2 : Math.PI + bend);
       turn(ops2, nitrogen, ids2, lead(nitrogen, slotN));
       for (const n of neighbors(this.w, nitrogen)) turnTo(ops2, nitrogen, n.id, slotN(n), false);
       const to = add(A(carbon), fromAngle(alpha + Math.PI, this.contact(A(carbon).el, A(nitrogen).el, bondLength(A(carbon).el, A(nitrogen).el, 1))));
       const by = sub(to, A(nitrogen));
       for (const id of ids2) shift(A(id), by);
       const V = sub(centroid(ids2.map(A)), centroid(ids1.map(A)));
-      const cost = [...ops1, ...ops2].reduce((sum, op) => sum + Math.abs(op.angle) * op.ids.length, 0);
-      return { ops1, ops2, V, cost };
+      let cost = [...ops1, ...ops2].reduce((sum, op) => sum + Math.abs(op.angle) * op.ids.length, 0);
+      // (clack: not a way that leaves atoms lying over each other, of the two or of one; long ones bend out of it a little.)
+      if (this.clack) for (const [x, y] of apart) {
+        cost += 8 * Math.max(0, element(A(x).el).r + element(A(y).el).r + 1 - dist(A(x), A(y)));
+      }
+      return { ops1, ops2, V, cost: cost + 4 * Math.abs(bend) };
     };
     const c10 = centroid(ids1.map((id) => first.get(id)!)), c20 = centroid(ids2.map((id) => first.get(id)!));
     const e = norm(sub(c20, c10));
-    let best: { alpha: number; m: number; cost: number } | null = null;
-    for (const m of [1, -1]) {
+    let best: { alpha: number; m: number; bend: number; cost: number } | null = null;
+    for (const m of [1, -1]) for (const bend of this.clack ? [0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9] : [0]) {
       let alpha = 0;
-      let got = lay(alpha, m);
+      let got = lay(alpha, m, bend);
       for (let i = 0; i < 3; i++) {
         alpha = signedAng(0, alpha + signedAng(angleOf(got.V), angleOf(e)));
-        got = lay(alpha, m);
+        got = lay(alpha, m, bend);
       }
-      if (!best || got.cost < best.cost) best = { alpha, m, cost: got.cost };
+      if (!best || got.cost < best.cost) best = { alpha, m, bend, cost: got.cost };
     }
-    const fin = lay(best!.alpha, best!.m);
+    const fin = lay(best!.alpha, best!.m, best!.bend);
     restore();
     this.noteTurn(component(this.w, carbon), fin.ops1[0].angle);
     this.noteTurn(component(this.w, nitrogen), fin.ops2[0].angle);
@@ -2259,22 +2309,54 @@ class Ctx {
   }
 
   /** 분자 안팎에서 결합도 공통 이웃도 없는 원자쌍에 필요한 여백을 계산한다. */
-  posePenalty(ids: string[], margin = 3.5, during = false): (pose: Map<string, Vec>) => number {
+  posePenalty(ids: string[], margin = 3.5, during = false): PosePenalty {
     const moved = new Set(ids);
     const atoms = [...this.w.atoms.values()].filter((a) => !a.gone && (!a.crowd || moved.has(a.id)));
     const adjacent = new Map(atoms.map((a) => [a.id, new Set(neighbors(this.w, a.id).map((n) => n.id))]));
     const pairs: { a: Atom; b: Atom; min: number }[] = [];
+    const molecules = new Map<string, Set<string>>();
+    const kin = (id: string): Set<string> => {
+      let g = molecules.get(id);
+      if (!g) {
+        g = new Set([id]);
+        for (const x of g) for (const y of adjacent.get(x) ?? []) g.add(y);
+        for (const x of g) molecules.set(x, g);
+      }
+      return g;
+    };
     for (let i = 0; i < atoms.length; i++) for (const b of atoms.slice(i + 1)) {
       const a = atoms[i];
       if (!moved.has(a.id) && !moved.has(b.id)) continue;
+      // (clack: two atoms on the same atom keep an angle between them that can be read, 80° or more.)
+      if (this.clack && !during && moved.has(a.id) !== moved.has(b.id) && !adjacent.get(a.id)!.has(b.id)) {
+        const hub = [...adjacent.get(a.id)!].find((id) => adjacent.get(b.id)!.has(id));
+        if (hub) {
+          const h = this.w.atoms.get(hub)!.el;
+          const [p, q] = [bondLength(a.el, h, getBond(this.w, a.id, hub)!.order), bondLength(b.el, h, getBond(this.w, b.id, hub)!.order)];
+          pairs.push({ a, b, min: Math.sqrt(p * p + q * q - 2 * p * q * Math.cos((80 * Math.PI) / 180)) });
+          continue;
+        }
+      }
       if (adjacent.get(a.id)!.has(b.id) || [...adjacent.get(a.id)!].some((id) => adjacent.get(b.id)!.has(id))) continue;
       if (during && (getBond(this.A.before, a.id, b.id) || neighbors(this.A.before, a.id)
         .some((n) => !!getBond(this.A.before, n.id, b.id)))) continue;
       // 보간 오차가 끝점 여백을 깎지 않도록 반 단위를 더 둔다.
-      pairs.push({ a, b, min: element(a.el).r + element(b.el).r + margin });
+      // (clack: an H stands well off the atoms of its own molecule that it is not bonded to, so that whose it is can be read.)
+      const own = this.clack && !during && (a.el === 'H') !== (b.el === 'H') && kin(a.id).has(b.id);
+      pairs.push({ a, b, min: element(a.el).r + element(b.el).r + (own ? Math.max(margin, 14) : margin) });
     }
-    return (pose) => pairs.reduce((sum, { a, b, min }) =>
-      sum + Math.max(0, min - dist(pose.get(a.id) ?? a, pose.get(b.id) ?? b)) ** 2, 0);
+    const penalty = (pose: Map<string, Vec>, limit = Infinity): number => {
+      let sum = 0;
+      for (const { a, b, min } of pairs) {
+        const p = pose.get(a.id) ?? a, q = pose.get(b.id) ?? b;
+        const dx = p.x - q.x, dy = p.y - q.y;
+        if (Math.abs(dx) >= min || Math.abs(dy) >= min) continue;
+        sum += Math.max(0, min - dist(p, q)) ** 2;
+        if (sum >= limit) return sum;
+      }
+      return sum;
+    };
+    return Object.assign(penalty, { ids: [...new Set(pairs.flatMap(({ a, b }) => [a.id, b.id]))] });
   }
 
   /** C–N 접촉과 O–H 전달을 동시에 준비한다. 각도는 화면 배치를 위한 값이다. */
@@ -2365,7 +2447,7 @@ class Ctx {
       for (let i = 0; i < k; i++) {
         const u = fromAngle(off + (2 * Math.PI * i) / k);
         // Six waters need a little more room than four so their H atoms do not collide.
-        if (q > 0) out.push({ pos: add(at, scale(u, r + element('O').r + (k >= 6 ? 14 : 7))), u, mode: 'O' });
+        if (q > 0) out.push({ pos: add(at, scale(u, r + element('O').r + (k >= 6 ? (this.clack ? 20 : 14) : this.clack ? 9 : 7))), u, mode: 'O' });
         else out.push({ pos: add(at, scale(u, r + element('H').r + 12)), u, mode: 'H' });
       }
       return out;
@@ -2410,9 +2492,43 @@ class Ctx {
     return { pivot: { x: O.x, y: O.y }, goal: goalO, rot };
   }
 
+  /**
+   * (clack) The places of a shell where nothing else is: round a single atom the whole ring is
+   * turned to where it fits best, and a place that something other than water still fills is left out.
+   */
+  clearTargets(comp: string[], n?: number): { pos: Vec; u: Vec; mode: 'O' | 'H' }[] {
+    const targets = this.shellTargets(comp, n);
+    const others = [...this.w.atoms.values()].filter((a) => !a.crowd && !a.gone && !comp.includes(a.id));
+    const held = new Set([...this.w.attached.values()].flat().flatMap((id) => component(this.w, id)));
+    for (const id of held) if (this.w.atoms.has(id)) others.push(this.w.atoms.get(id)!);
+    const inside = (tg: { pos: Vec; u: Vec; mode: 'O' | 'H' }): number => {
+      let sum = 0;
+      // (The molecule as it will lie: its O, and its H atoms on the far side; or one H, then the O.)
+      const parts: [Vec, number][] = tg.mode === 'O'
+        ? [[tg.pos, 16], [add(tg.pos, scale(rotate(tg.u, 0.91), 30)), 13], [add(tg.pos, scale(rotate(tg.u, -0.91), 30)), 13]]
+        : [[tg.pos, 13], [add(tg.pos, scale(tg.u, 30)), 16]];
+      for (const [p, r] of parts) for (const o of others) sum += Math.max(0, element(o.el).r + r - dist(o, p));
+      return sum;
+    };
+    let best = targets;
+    if (comp.length === 1 && targets.length) {
+      const at = this.w.atoms.get(comp[0])!;
+      const step = (2 * Math.PI) / targets.length / 12;
+      const cost = (list: typeof targets) => list.reduce((sum, tg) => sum + inside(tg), 0);
+      let least = cost(targets);
+      for (let i = 1; i < 12 && least > 0; i++) {
+        const turned = targets.map((tg) => ({ ...tg, u: rotate(tg.u, step * i), pos: add(at, rotate(sub(tg.pos, at), step * i)) }));
+        const c = cost(turned);
+        if (c < least - 1e-6) [best, least] = [turned, c];
+      }
+    }
+    const free = best.filter((tg) => inside(tg) < 6);
+    return free.length ? free : best;
+  }
+
   /** Bring solvent molecules around a solute; returns the anchors of the shell. */
   hydrate(comp: string[], t0: number, t1: number, n?: number): string[] {
-    const targets = this.shellTargets(comp, n);
+    const targets = this.clack ? this.clearTargets(comp, n) : this.shellTargets(comp, n);
     if (!targets.length) return [];
     const pool = this.freeSolvent();
     // Pair places and water molecules shortest first, so that their paths do not cross.
@@ -2616,6 +2732,10 @@ class Ctx {
           return c;
         });
     const n = count || picked.length;
+    // (clack: one ion after another, each in its own stretch of the step. The water gathers round it, and pulls it out.)
+    const turn = this.clack ? 1 / n : 1;
+    const [gather, out0] = this.clack ? [0.44 * turn, 0.5 * turn] : [0.42, 0.45];
+    if (this.clack) this.durationOverride = Math.max(OP_DURATION.dissolve, 2.3 * n);
     let lastCharge = 0;
     for (let k = 0; k < n; k++) {
       const units = this.latticeUnits(lattice);
@@ -2694,7 +2814,8 @@ class Ctx {
           water = pool[bi];
         }
         const pose = this.waterPose(water, tg);
-        this.moveGroup(water, pose.pivot, [pose.pivot, pose.goal], pose.rot, 0, 0.42, 1, 'pull');
+        const late = this.clack ? (0.12 * turn * shell.length) / Math.max(1, targets.length - 1) : 0;
+        this.moveGroup(water, pose.pivot, [pose.pivot, pose.goal], pose.rot, k * (this.clack ? turn : 0) + late, k * (this.clack ? turn : 0) + gather - (this.clack ? 0.12 * turn - late : 0), 1, 'pull');
         shell.push(anchorOf(this.w, water));
       }
       this.w.attached.set(pick, shell);
@@ -2738,12 +2859,52 @@ class Ctx {
           }
         }
         goal = add(start, scale(direction, reach));
-        this.moveGroup(held, start, [start, goal], 0, 0.45, 1);
+        if (this.clack) {
+          goal = this.clearSpot(held, start, direction, lattice);
+          this.moveGroup(held, start, [start, goal], 0, k * turn + out0, k * turn + turn, 1, 'push');
+        } else this.moveGroup(held, start, [start, goal], 0, 0.45, 1);
         [...held, ...lattice].forEach((id) => this.causalMotion.add(id));
       } else this.moveGroup(this.group(unit), start, path, 0, 0.45, 1);
       this.A.trails.push(pick);
       this.focusMol(unit);
     }
+  }
+
+  /**
+   * Where an ion that is pulled out of a solid comes to rest, water and all: a way off on the side
+   * its water pulls it to, clear of what else is in the water, and not across the solid.
+   */
+  clearSpot(held: string[], start: Vec, direction: Vec, lattice: string[], within?: Region, atLeast = 0): Vec {
+    const reach = Math.max(atLeast, ...held.map((id) => dist(this.w.atoms.get(id)!, start) + element(this.w.atoms.get(id)!.el).r));
+    const lying = lattice.map((id) => this.w.atoms.get(id)!);
+    const others = allComponents(this.w)
+      .filter((c) => !this.w.atoms.get(c[0])!.crowd && !c.some((id) => held.includes(id) || lattice.includes(id)))
+      .map((c) => {
+        const g = this.group(c);
+        const at = centerOf(this.w, c);
+        return { at, r: Math.max(...g.map((id) => dist(this.w.atoms.get(id)!, at) + element(this.w.atoms.get(id)!.el).r)) };
+      });
+    const box = within
+      ? { x0: within.x, x1: within.x + within.w, y0: within.y, y1: within.y + within.h }
+      : { x0: 10, x1: this.stage.width - 10, y0: Math.max(14, (this.stage.surfaceY ?? 2) + 12), y1: this.stage.height - 10 };
+    let best = { p: start, cost: Infinity };
+    for (let i = 0; i <= 20; i++) {
+      const off = ((i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI) / 18;
+      const u = rotate(direction, off);
+      for (const far of [110, 140, 170, 205, 245, 290, 340]) {
+        const p = add(start, scale(u, far));
+        let cost = 0.12 * Math.abs(far - 150) + 14 * Math.abs(off);
+        // (Out of the stage, or into the air: the part that sticks out.)
+        cost += 4 * (Math.max(0, box.x0 + reach - p.x) + Math.max(0, p.x + reach - box.x1) + Math.max(0, box.y0 + reach - p.y) + Math.max(0, p.y + reach - box.y1));
+        for (const o of others) {
+          cost += 1.6 * Math.max(0, reach + o.r + 6 - dist(o.at, p));
+          for (const f of [0.35, 0.6, 0.8]) cost += 0.7 * Math.max(0, reach + o.r - 10 - dist(o.at, lerpV(start, p, f)));
+        }
+        for (const l of lying) for (const f of [0.5, 0.75, 1]) cost += 0.9 * Math.max(0, reach + element(l.el).r - dist(l, lerpV(start, p, f)));
+        if (cost < best.cost - 1e-6) best = { p, cost };
+      }
+    }
+    return best.p;
   }
 
   // ------------------------------------------------------------ ops: soil
@@ -2840,6 +3001,9 @@ class Ctx {
         `전하가 맞지 않아요. ${formulaOf(this.w, out)}(${fmt(qOut)}) 하나가 떠난 부위를 ${f}(${fmt(qIn)}) ${n}개(${fmt(qIn * n)})가 대신하게 적혔어요.`,
       );
     }
+    // (clack: it holds on until what takes its place is all but there, and is pushed off by it.)
+    const [o0, o1, i0, i1, outFeel, inFeel]: [number, number, number, number, Feel | undefined, Feel | undefined] =
+      this.clack ? [0.44, 0.96, 0.04, 0.62, 'push', 'pull'] : [0.15, 0.85, 0.1, 0.9, undefined, undefined];
     // The outgoing ion leaves the surface into the water (in soil: into the pore).
     const ch = this.stage.channels ? this.nearestChannel(centerOf(this.w, out)) : null;
     for (const s of sites) s.occupant = null;
@@ -2847,10 +3011,10 @@ class Ctx {
     const face = norm(sites.reduce((acc, x) => add(acc, { x: x.nx, y: x.ny }), { x: 0, y: 0 }));
     if (ch) {
       const outGoal = add(ch.point, scale(norm(sub(ch.point, outStart)), 6));
-      this.moveGroup(this.group(out), outStart, [outStart, lerpV(outStart, outGoal, 0.5), add(outGoal, { x: 0, y: 26 })], 0, 0.15, 0.85);
+      this.moveGroup(this.group(out), outStart, [outStart, lerpV(outStart, outGoal, 0.5), add(outGoal, { x: 0, y: 26 })], 0, o0, o1, 1, outFeel);
     } else {
       const outGoal = add(outStart, add(scale(face, 80), { x: this.rng.range(-60, 60), y: 0 }));
-      this.moveGroup(this.group(out), outStart, [outStart, lerpV(outStart, outGoal, 0.5), outGoal], 0, 0.15, 0.85);
+      this.moveGroup(this.group(out), outStart, [outStart, lerpV(outStart, outGoal, 0.5), outGoal], 0, o0, o1, 1, outFeel);
     }
     this.focusMol(out);
     // Incoming ions: ones already free in the water go first; otherwise new ones arrive with the water.
@@ -2877,7 +3041,7 @@ class Ctx {
       const k2 = anchorOf(this.w, ids);
       for (const s of mySites) s.occupant = k2;
       const goal = this.sitePoint(mySites, ids);
-      this.moveGroup(ids, start, [start, lerpV(start, goal, 0.6), goal], 0, 0.1, 0.9);
+      this.moveGroup(ids, start, [start, lerpV(start, goal, 0.6), goal], 0, i0, i1, 1, inFeel);
       this.focusMol(ids);
     }
   }
@@ -3323,7 +3487,11 @@ class Ctx {
   // ------------------------------------------------------------ ops: more phase changes
 
   /** 빈 이웃 자리 두 곳 중 다가오는 한 쌍에서 가장 가까운 곳을 고른다. */
-  nearestPairSlots(lattice: string[], cat: string[], an: string[], spacing: number): [Vec, Vec] {
+  nearestPairSlots(lattice: string[], cat: string[], an: string[], spacing: number, joining: string[] = []): [Vec, Vec] {
+    // (clack: not where an ion that takes no part is standing.)
+    const busy = new Set([...lattice, ...cat, ...an, ...joining]);
+    const standing = this.clack ? [...this.w.atoms.values()].filter((a) => !a.crowd && !a.gone && !busy.has(a.id)) : [];
+    const taken = (p: Vec) => standing.reduce((sum, a) => sum + 8 * Math.max(0, spacing / 2 + element(a.el).r + 6 - dist(a, p)), 0);
     const pts = this.latticeUnits(lattice).map((u) => ({ p: centerOf(this.w, u), plus: componentCharge(this.w, u) > 0 }));
     const dirs = [{ x: spacing, y: 0 }, { x: -spacing, y: 0 }, { x: 0, y: spacing }, { x: 0, y: -spacing }];
     const here = lerpV(centerOf(this.w, cat), centerOf(this.w, an), 0.5);
@@ -3336,7 +3504,7 @@ class Ctx {
       for (const d2 of dirs) {
         const q = add(p, d2);
         if (!free(q, x.plus)) continue;
-        const distance = dist(here, lerpV(p, q, 0.5));
+        const distance = dist(here, lerpV(p, q, 0.5)) + taken(p) + taken(q);
         if (!best || distance < best.distance - 1e-6) best = { pair: x.plus ? [q, p] : [p, q], distance };
       }
     }
@@ -3344,8 +3512,97 @@ class Ctx {
     return best.pair;
   }
 
+  /**
+   * The water held round an ion is pushed off it, away from `from` (what the ion is about to
+   * touch), between t0 and t1, to where there is room: clear of `keep` (where the ions are going
+   * to lie), of what is there already and of each other.
+   */
+  shed(comp: string[], from: Vec, t0: number, t1: number, keep: Vec[] = [], by = 65): void {
+    const waters = [...new Set(comp.flatMap((id) => this.w.attached.get(id) ?? []))].map((anchor) => component(this.w, anchor));
+    const own = new Set([...comp, ...waters.flat()]);
+    const there = [...this.w.atoms.values()].filter((a) => !a.crowd && !a.gone && !own.has(a.id));
+    const gone: Vec[] = [...this.shedTo];
+    for (const water of waters) {
+      const p = centerOf(this.w, water);
+      const away = dist(p, from) > 1e-6 ? norm(sub(p, from)) : { x: 0, y: -1 };
+      let best = { p: add(p, scale(away, by)), cost: Infinity };
+      for (let i = 0; i <= 12; i++) for (const far of [by, by + 30]) {
+        const off = ((i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI) / 12;
+        const q = add(p, scale(rotate(away, off), far));
+        let cost = 9 * Math.abs(off) + 0.1 * (far - by);
+        for (const k of keep) cost += Math.max(0, 62 - dist(k, q));
+        for (const a of there) cost += Math.max(0, element(a.el).r + 34 - dist(a, q));
+        for (const g of gone) cost += 0.8 * Math.max(0, 62 - dist(g, q));
+        cost += 3 * (Math.max(0, 34 - q.x) + Math.max(0, q.x + 34 - this.stage.width) + Math.max(0, 34 - q.y) + Math.max(0, q.y + 34 - this.stage.height));
+        if (cost < best.cost - 1e-6) best = { p: q, cost };
+      }
+      gone.push(best.p);
+      this.shedTo.push(best.p);
+      this.moveGroup(water, p, [p, best.p], 0, t0, t1, 1, 'push');
+      water.forEach((id) => this.causalMotion.add(id));
+    }
+    this.detach(comp);
+  }
+  /** Where water pushed off ions in this step has gone (shed). */
+  shedTo: Vec[] = [];
+
+  /** What is struck gives a little, away from the blow, and rings (a solid an ion has clacked onto). */
+  knock(ids: string[], dir: Vec, hit: number, amp = 2.6): void {
+    this.sway(ids, (t) => {
+      const x = (t - hit) / 0.2;
+      return x <= 0 || x >= 1 ? { x: 0, y: 0 } : scale(dir, amp * Math.exp(-4.5 * x) * Math.sin(11 * x) * (1 - x));
+    });
+  }
+
+  /**
+   * CompileOptions.clack: two ions come up with their water, shed it, and are on each other in an
+   * instant. The first pair of a solid already lies along the solid's rows when it does; a pair that
+   * joins a solid is then drawn onto it as one, and is in its place in an instant again.
+   */
+  precipitateClack(cat: string[], an: string[], goals: [Vec, Vec], lattice: string[]): void {
+    const first = !lattice.length;
+    const starts = [centerOf(this.w, cat), centerOf(this.w, an)];
+    const middle = lerpV(starts[0], starts[1], 0.5);
+    const between = dist(starts[0], starts[1]) > 1e-6 ? norm(sub(starts[1], starts[0])) : { x: 1, y: 0 };
+    // (Rows run across and up and down: the first pair turns to whichever is nearer.)
+    const axis = !first ? between : Math.abs(between.x) >= Math.abs(between.y) ? { x: Math.sign(between.x) || 1, y: 0 } : { x: 0, y: Math.sign(between.y) };
+    const contact = dist(goals[0], goals[1]);
+    const release = Math.min(dist(starts[0], starts[1]), contact + 44);
+    const [come, meet] = first ? [0.44, 0.66] : [0.34, 0.5];
+    [cat, an].forEach((comp, i) => {
+      const sign = i === 0 ? -1 : 1;
+      const near = add(middle, scale(axis, sign * release / 2));
+      const facing = angleOf(scale(axis, -sign));
+      const charged = comp.map((id) => this.w.atoms.get(id)!).filter((at) =>
+        formalCharge(this.w, at) * componentCharge(this.w, comp) > 0 && dist(at, starts[i]) > 1);
+      charged.sort((a, b) => angDiff(angleOf(sub(a, starts[i])), facing) - angDiff(angleOf(sub(b, starts[i])), facing));
+      const turn = charged.length ? signedAng(angleOf(sub(charged[0], starts[i])), facing) : 0;
+      this.group(comp).forEach((id) => this.causalMotion.add(id));
+      this.moveGroup(this.group(comp), starts[i], [starts[i], near], turn, 0, come);
+      this.shed(comp, middle, come, come + 0.2, first ? [middle] : [middle, ...goals, lerpV(middle, lerpV(goals[0], goals[1], 0.5), 0.6)]);
+      this.moveGroup(comp, near, [near, add(middle, scale(axis, sign * contact / 2))], 0, come, meet, 1, 'pull');
+    });
+    this.A.strike = come + (meet - come) * PULL_MEET;
+    if (!first) {
+      const goalMiddle = lerpV(goals[0], goals[1], 0.5);
+      const turn = signedAng(angleOf(axis), angleOf(sub(goals[1], goals[0])));
+      this.moveGroup([...cat, ...an], middle, [middle, goalMiddle], turn, meet, 0.86, 0.6, 'pull');
+      this.A.strike = meet + (0.86 - meet) * PULL_MEET;
+      this.knock(lattice, norm(sub(goalMiddle, middle)), this.A.strike);
+    }
+    lattice.push(...cat, ...an);
+    lattice.forEach((id) => this.causalMotion.add(id));
+    this.focusMol(cat);
+    this.focusMol(an);
+    this.A.pulls = [...(this.A.pulls ?? []), { a: anchorOf(this.w, cat), b: anchorOf(this.w, an) }];
+  }
+
   /** 물을 붙인 채 접근하고, 접촉 직전에 물을 밀어낸 다음 한 쌍으로 자리 잡는다. */
   precipitatePair(cat: string[], an: string[], goals: [Vec, Vec], lattice: string[]): void {
+    if (this.clack) {
+      this.precipitateClack(cat, an, goals, lattice);
+      return;
+    }
     const starts = [centerOf(this.w, cat), centerOf(this.w, an)];
     const middle = lerpV(starts[0], starts[1], 0.5);
     const axis = dist(starts[0], starts[1]) > 1e-6 ? norm(sub(starts[1], starts[0])) : { x: 1, y: 0 };
@@ -3462,7 +3719,7 @@ class Ctx {
       const previous = [...lattice];
       for (let k = 0; k < cats.length; k++) {
         const goals: [Vec, Vec] = lattice.length
-          ? this.nearestPairSlots(lattice, cats[k], ans[k], s)
+          ? this.nearestPairSlots(lattice, cats[k], ans[k], s, all.flat())
           : [centerOf(this.w, cats[k]), centerOf(this.w, ans[k])];
         if (!lattice.length) {
           const middle = lerpV(goals[0], goals[1], 0.5);
@@ -3690,12 +3947,36 @@ class Ctx {
     if (places.length < ions.length) this.fail('이 표면 원자 둘레에 이온이 닿을 자리가 모자라요.');
     // Each ion takes the free place nearest to it, so that their paths do not cross.
     const free = places.slice(0, ions.length);
-    for (const ion of [...ions].sort((p, q) => dist(p, spot) - dist(q, spot))) {
-      free.sort((p, q) => dist(p, ion) - dist(q, ion));
+    const byWay = [...ions].sort((p, q) => dist(p, spot) - dist(q, spot));
+    if (this.clack && ions.length === 2) {
+      // (Two: whichever way round is shorter for both together, the farther place first.)
+      const [p, q] = byWay, [u, v] = free;
+      const straight = dist(p, u) + dist(q, v) <= dist(p, v) + dist(q, u);
+      const to = new Map([[p.id, straight ? u : v], [q.id, straight ? v : u]]);
+      free.splice(0, 2, to.get(p.id)!, to.get(q.id)!);
+    }
+    for (const ion of byWay) {
+      if (!this.clack || ions.length !== 2) free.sort((p, q) => dist(p, ion) - dist(q, ion));
       const goal = free.shift()!;
       const start = { x: ion.x, y: ion.y };
-      this.detach([ion.id]);
-      this.moveGroup([ion.id], start, [start, lerpV(start, goal, 0.6), goal], 0, 0, 1, 1, 'pull');
+      if (this.clack) {
+        // One after another: up to the surface with its water, which is pushed off, and then onto it in an instant.
+        const i = ions.length - free.length - 1;
+        const t0 = 0.16 * i;
+        // (Straight in from over its place, so that two of them do not come through each other.)
+        const near = add(goal, scale(norm(sub(goal, spot)), Math.min(dist(start, goal), 46)));
+        const route = this.clearRoute([ion.id], start, near, 0, t0, t0 + 0.46, { path: [start, near], turnBy: 1 });
+        this.group([ion.id]).forEach((id) => this.causalMotion.add(id));
+        this.moveGroup(this.group([ion.id]), start, route.path, 0, t0, t0 + 0.46);
+        this.shed([ion.id], spot, t0 + 0.46, t0 + 0.72, places.slice(0, ions.length));
+        this.moveGroup([ion.id], near, [near, goal], 0, t0 + 0.46, t0 + 0.72, 1, 'pull');
+        const hit = t0 + 0.46 + 0.26 * PULL_MEET;
+        this.A.strike = Math.max(this.A.strike ?? 0, hit);
+        this.knock(members.map((m) => m.id), norm(sub(spot, goal)), hit, 2);
+      } else {
+        this.detach([ion.id]);
+        this.moveGroup([ion.id], start, [start, lerpV(start, goal, 0.6), goal], 0, 0, 1, 1, 'pull');
+      }
       // Its electrons, when they come, arrive on the side that touches the metal.
       ion.face = angleOf(sub(spot, goal));
       // From here on it stays where it touches the piece and moves with it.
@@ -3777,13 +4058,14 @@ class Ctx {
           const samples = [...new Set([lo, phase.b0, phase.b1, 0.90, ...Array.from({ length: 401 }, (_, i) => i / 400)])].sort((a, b) => a - b);
           for (const t of samples) {
             const gone = hops.reduce((sum, _, j) => sum + clamp((hopProgress(phase, j, count, t, this.instant) - 0.02) / 0.98, 0, 1), 0) / count;
-            const drift = gentle(clamp((t - phase.b1) / Math.max(1e-9, 0.90 - phase.b1), 0, 1));
+            const drift = (this.clack ? pushed : gentle)(clamp((t - phase.b1) / Math.max(1e-9, 0.90 - phase.b1), 0, 1));
             const fraction = (4 / Math.max(4, dist(start, goal))) * gone;
             tr.push({ t, ...lerpV(start, goal, fraction + (1 - fraction) * drift) });
           }
           this.A.tracks.set(at.id, tr);
           Object.assign(at, goal);
-        } else this.moveGroup([at.id], start, [start, goal], 0, 0, 0.6);
+        } else if (this.clack) this.moveGroup([at.id], start, [start, goal], 0, 0.14, 0.62, 1, 'push');
+        else this.moveGroup([at.id], start, [start, goal], 0, 0, 0.6);
         if (this.freeSolvent().length) this.hydrate([at.id], hops.length ? 0.90 : 0.6, 1);
         [...this.group([at.id]), ...lat].forEach((id) => this.causalMotion.add(id));
       });
@@ -3934,23 +4216,28 @@ class Ctx {
       };
       const penalty = this.posePenalty(g);
       const movingPenalty = this.posePenalty(g, -0.5, true);
-      const scorePose = (candidate: Map<string, Vec>, turn: number) => {
-        let score = penalty(candidate);
+      const mine = new Set(g);
+      const start = pre.get(a.id)!;
+      // Only a score below the limit matters: a pose that is already worse is not followed to its end.
+      const scorePose = (candidate: Map<string, Vec>, turn: number, limit = Infinity) => {
+        let score = penalty(candidate, limit);
+        const positions = new Map<string, Vec>();
         // 끝점이 비어 있어도 직선 이동 중 다른 가지를 스칠 수 있다.
-        for (let i = 0; i <= 40; i++) {
+        for (let i = 0; i <= 40 && score < limit; i++) {
           const u = i / 40;
-          const positions = new Map([...this.w.atoms].map(([id, at]) =>
-            [id, lerpV(pre.get(id) ?? at, candidate.get(id) ?? at, u)]));
-          const center = positions.get(a.id)!;
-          for (const id of g) positions.set(id, add(center, rotate(sub(pre.get(id)!, pre.get(a.id)!), turn * u)));
-          score += movingPenalty(positions);
+          const center = lerpV(start, candidate.get(a.id)!, u);
+          for (const id of movingPenalty.ids) {
+            const at = this.w.atoms.get(id)!;
+            positions.set(id, mine.has(id) ? add(center, rotate(sub(pre.get(id)!, start), turn * u)) : lerpV(pre.get(id) ?? at, at, u));
+          }
+          score += movingPenalty(positions, limit - score);
         }
         return score;
       };
       let best = pose(0, 0), turn = 0, score = scorePose(best, 0);
       for (let degrees = 2; degrees <= 180 && score > 0; degrees += 2) for (const sign of [-1, 1]) {
         const candidate = pose(sign * degrees * Math.PI / 180, 0);
-        const next = scorePose(candidate, 0);
+        const next = scorePose(candidate, 0, score);
         if (next < score) { best = candidate; score = next; }
         if (score === 0) break;
       }
@@ -3960,7 +4247,7 @@ class Ctx {
           const theta = sign * degrees * Math.PI / 180;
           for (const offset of [0, -2, 2, -4, 4, -8, 8, -16, 16, -32, 32]) {
             const candidate = pose(offset * Math.PI / 180, theta);
-            const next = scorePose(candidate, theta);
+            const next = scorePose(candidate, theta, score);
             if (next < score) { best = candidate; score = next; turn = theta; }
             if (score === 0) break;
           }
@@ -4436,9 +4723,21 @@ class Ctx {
       x: clamp(at.x + e.face * this.rng.range(110, 170), region.x + 50, region.x + region.w - 50),
       y: clamp(at.y + this.rng.range(-60, 60), region.y + 50, region.y + region.h - 50),
     };
-    this.moveGroup([pick], start, [start, lerpV(start, goal, 0.5), goal], 0, 0.56, 1);
-    if (this.freeSolvent().length) this.hydrate([pick], 0.62, 1);
-    this.A.phase = { b0: 0.22, b1: 0.56, c0: 0.56 };
+    if (this.clack) {
+      // It holds in the plate until the last of its electrons has gone; then nothing holds it.
+      const [b0, b1] = [0.12, 0.46];
+      const off = b0 + ((b1 - b0) * (nOut - 0.2)) / nOut;
+      const watery = this.freeSolvent().length > 0;
+      const to = this.clearSpot([pick], start, { x: e.face, y: 0 }, lattice, region, watery ? 78 : 30);
+      this.moveGroup([pick], start, [start, to], 0, off, 0.78, 1, 'push');
+      if (watery) this.hydrate([pick], 0.62, 1);
+      this.A.phase = { b0, b1, c0: b1 };
+      this.A.strike = off;
+    } else {
+      this.moveGroup([pick], start, [start, lerpV(start, goal, 0.5), goal], 0, 0.56, 1);
+      if (this.freeSolvent().length) this.hydrate([pick], 0.62, 1);
+      this.A.phase = { b0: 0.22, b1: 0.56, c0: 0.56 };
+    }
     this.focus([pick]);
   }
 
@@ -4483,8 +4782,15 @@ class Ctx {
     const spot = { x: faceX + e.face * step, y: spotY };
     const start = { x: ion.x, y: ion.y };
     // Its water shell stays behind.
-    this.detach(comp);
-    this.moveGroup(comp, start, [start, lerpV(start, spot, 0.6), spot], 0, 0, 0.48);
+    if (this.clack) {
+      const near = add(spot, scale(norm(sub(start, spot)), Math.min(dist(start, spot), 46)));
+      this.moveGroup(this.group(comp), start, [start, near], 0, 0, 0.28);
+      this.shed(comp, { x: faceX, y: spotY }, 0.28, 0.5, [spot]);
+      this.moveGroup(comp, near, [near, spot], 0, 0.28, 0.48, 1, 'pull');
+    } else {
+      this.detach(comp);
+      this.moveGroup(comp, start, [start, lerpV(start, spot, 0.6), spot], 0, 0, 0.48);
+    }
     this.ensureMid();
     const plateAtom = { x: faceX, y: spotY };
     for (let i = 0; i < q; i++) {

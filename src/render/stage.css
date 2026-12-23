@@ -667,3 +667,111 @@ stop.q-pos {
 .heat.endo .ring {
   stroke: #2a9fd6;
 }
+
+/*
+ * The 'clear' look (data-skin). Hue still means charge and nothing else; what is new is where it is
+ * put. An atom is tinted by its own charge (view.ts, clearAtom), and only what is charged as a whole
+ * shines. Pairs are solid shapes with an edge, so nothing behind them muddies them.
+ */
+svg[data-skin='clear'] {
+  --pouch: #e2e5eb;
+  --pouch-edge: #8f97a7;
+  --crowd: #dedcd4;
+}
+svg[data-look='glow'][data-skin='clear'][data-cause] {
+  --pouch-hot: color-mix(in srgb, var(--q-neg) 34%, #f3f6fb);
+  --pouch-hot-edge: color-mix(in srgb, var(--q-neg) 82%, #2b3140);
+}
+.pedge {
+  stroke: var(--pouch-edge);
+  stroke-linecap: round;
+}
+.pedge.hot {
+  stroke: var(--pouch-hot-edge);
+}
+svg[data-skin='clear'] .atom:not(.crowd) {
+  stroke: #2b3140;
+  stroke-width: 1.5;
+}
+svg[data-skin='clear'] .atom.metal.lat:not(.crowd) {
+  stroke: #9098a8;
+  stroke-width: 1;
+}
+/* Water that is itself what the scene is about. */
+svg[data-look='glow'][data-skin='clear'] .atom.crowd.own {
+  stroke: #7c8494;
+  stroke-width: 1.2;
+}
+/* Oxidation numbers are not charges: ink on a small plate, no colour. */
+.oxp {
+  fill: #fdfdfb;
+  stroke: #8f97a7;
+  stroke-width: 0.8;
+}
+svg[data-skin='clear'] .ox {
+  fill: #2b3140;
+  stroke: none;
+}
+svg[data-skin='clear'][data-crowd='plain'] .bond.crowd {
+  stroke: #8f97a7;
+  stroke-width: 3;
+}
+svg[data-skin='clear'] .attract {
+  stroke: #6f7789;
+  stroke-width: 2.2;
+  stroke-dasharray: 0.1 5.5;
+  opacity: 0.95;
+}
+svg[data-skin='clear'] .ionq {
+  font-size: 20px;
+  stroke-width: 4.5px;
+}
+.pull.line {
+  fill: none;
+  stroke-dasharray: none;
+  stroke-linecap: round;
+}
+svg[data-skin='clear'] .etrail {
+  stroke: var(--q-neg);
+  stroke-width: 3;
+  stroke-dasharray: none;
+  stroke-linejoin: round;
+}
+.wake {
+  fill: #9aa1b0;
+}
+.burst-exo stop {
+  stop-color: #fff;
+}
+.burst-endo stop {
+  stop-color: #bfeaf8;
+}
+.wave-exo .crest {
+  stop-color: #fff;
+}
+.wave-exo .shade {
+  stop-color: #6d7486;
+}
+.wave-endo .crest {
+  stop-color: #7fd3f0;
+}
+.wave-endo .shade {
+  stop-color: #2a86ad;
+}
+.sheen {
+  fill: #fff;
+}
+.heat.endo .sheen {
+  fill: #8fdcf5;
+}
+/* The legend's small pictures: the marks of the stage, on whatever ground the page has. */
+.lg-mark {
+  flex: none;
+  overflow: visible;
+}
+.lg-pairs li:has(.lg-mark) {
+  padding: 1px 0 !important;
+}
+.lg-mark .lg-tip {
+  fill: #6d7486;
+}

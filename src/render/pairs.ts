@@ -56,6 +56,12 @@ export interface PairsInput {
   law?: ChargeLaw;
   /** Names this drawing's gradients apart from another drawing's on the same page. */
   uid?: string;
+  /**
+   * The 'clear' look: pouches are solid shapes with an edge, the pairs of a double or triple bond
+   * lie far enough apart that no electron is drawn over an atom, and what attracts is drawn as
+   * lines of force rather than as one line.
+   */
+  clear?: boolean;
 }
 
 const f1 = (n: number) => n.toFixed(1);
@@ -83,8 +89,17 @@ const angLerp = (a: number, b: number, u: number) => a + angDelta(a, b) * u;
 const keyOf = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
 /** Sideways offsets of the strands of a bond with n pairs, and how wide each strand is. */
-const strandOffsets = (n: number): number[] => (n <= 1 ? [0] : n === 2 ? [-5.2, 5.2] : [-8.4, 0, 8.4]);
-const strandWidth = (n: number): number => (n <= 1 ? W2 : n === 2 ? 8.5 : 6.5);
+const softOffsets = (n: number): number[] => (n <= 1 ? [0] : n === 2 ? [-5.2, 5.2] : [-8.4, 0, 8.4]);
+const softWidth = (n: number): number => (n <= 1 ? W2 : n === 2 ? 8.5 : 6.5);
+/*
+ * The same in the 'clear' look. A double bond is short: between two C atoms only 8 units are free
+ * on the line between them, less than one pair takes up. Off that line the discs curve away, so
+ * the two pairs lie apart, each along its own strand, with all four electrons in the open.
+ */
+const clearOffsets = (n: number): number[] => (n <= 1 ? [0] : n === 2 ? [-7.6, 7.6] : [-9.8, 0, 9.8]);
+const clearWidth = (n: number): number => (n <= 1 ? W2 : n === 2 ? 9.6 : 8);
+/** Radius of an electron that lies along a strand of a multiple bond ('clear'). */
+const DOT_ALONG = 2.3;
 
 /** A lone pouch on an atom: its direction and how many electrons are in it. */
 interface Dom {
@@ -266,6 +281,8 @@ export interface PairsOutput {
   plate?: Map<string, number>;
   /** The charge to draw on each atom at this moment, following the electrons (only with `cause`, while they move). */
   now?: Map<string, number>;
+  /** How far the change of bonds has come at this moment (0..1), while electrons move. */
+  turn?: number;
 }
 
 /**
@@ -404,6 +421,19 @@ function poolMetal(w: World, q: Map<string, number>): void {
     const mean = metal.reduce((sum, id) => sum + q.get(id)!, 0) / metal.length;
     for (const id of metal) q.set(id, mean);
   }
+}
+/**
+ * The charge to draw on an atom of the solvent, which drawnCharges leaves out: what the lean of its
+ * bonds makes it (in water O a little −, H a little +).
+ */
+export function leanOn(w: World, a: Atom): number {
+  let q = formalCharge(w, a);
+  const e = (el: string) => ELECTRONEGATIVITY[el] ?? 2.2;
+  for (const o of adjacency(w).get(a.id) ?? []) {
+    const b = w.atoms.get(o);
+    if (b) q += 0.25 * clamp((e(b.el) - e(a.el)) / 1.5, -1, 1) * (w.bonds.get(keyOf(a.id, o))?.order ?? 1);
+  }
+  return q;
 }
 export type ChargeLaw = 'spread' | 'count' | 'firm';
 export function chargeOn(w: World, a: Atom, law: ChargeLaw = 'spread'): number {
@@ -669,14 +699,23 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     return !!a && isCrowd(a);
   };
   const R = (id: string) => element((byId.get(id) ?? after.atoms.get(id))!.el).r;
+  const clear = !!inp.clear;
+  const strandOffsets = clear ? clearOffsets : softOffsets;
+  const strandWidth = clear ? clearWidth : softWidth;
+  /** How far from the centre of atom `id` (along the bond) a strand `o` off the bond's line ends: just inside the disc. */
+  const inset = (id: string, o: number) => (clear ? Math.max(1, Math.sqrt(Math.max(0, R(id) * R(id) - o * o)) - 3) : R(id) - 3);
+  /** The edges of the pouches ('clear'), all of them under all of the pouches: where two meet they make one shape. */
+  const edges: string[] = [];
 
   // ---------------------------------------------------------------- primitives
 
   // `of`: the atom a lone pouch and its electrons belong to (written into the drawing so that
   // tools can follow them from frame to frame).
   const pouch = (p: Vec, q: Vec, w: number, cls: string, op: number, of = '') => {
-    if (op > 0.01)
-      under.push(`<line class="pouch${cls}"${of ? ` data-a="${of}"` : ''} x1="${f1(p.x)}" y1="${f1(p.y)}" x2="${f1(q.x)}" y2="${f1(q.y)}" stroke-width="${f1(w)}" opacity="${f1(op)}"/>`);
+    if (op <= 0.01) return;
+    const at = `x1="${f1(p.x)}" y1="${f1(p.y)}" x2="${f1(q.x)}" y2="${f1(q.y)}"`;
+    if (clear) edges.push(`<line class="pedge${cls}" ${at} stroke-width="${f1(w + 2.6)}" opacity="${op.toFixed(2)}"/>`);
+    under.push(`<line class="pouch${cls}"${of ? ` data-a="${of}"` : ''} ${at} stroke-width="${f1(w)}" opacity="${clear ? op.toFixed(2) : f1(op)}"/>`);
   };
   const electron = (p: Vec, cls: string, op: number, r = DOT, of = '') => {
     if (op > 0.01) over.push(`<circle class="pe${cls}"${of ? ` data-a="${of}"` : ''} cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(r)}" opacity="${f1(op)}"/>`);
@@ -685,8 +724,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const electrons = (c: Vec, u: Vec, n: number, across: boolean, cls: string, op: number, of = '') => {
     if (n >= 2) {
       const s = scale(across ? perp(u) : u, SIDE);
-      electron(add(c, s), cls, op, DOT, of);
-      electron(sub(c, s), cls, op, DOT, of);
+      const r = clear && !across ? DOT_ALONG : DOT;
+      electron(add(c, s), cls, op, r, of);
+      electron(sub(c, s), cls, op, r, of);
     } else if (n === 1) electron(c, cls, op, DOT, of);
   };
 
@@ -702,7 +742,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   };
 
   /** Where the electrons of strand `o` of the bond a–b sit. */
-  const sharePoint = (a: string, b: string, o: number): Vec | null => {
+  const sharePoint = (a: string, b: string, o: number, along = Math.abs(o) > 0.01): Vec | null => {
     const pa = pos.get(a);
     const pb = pos.get(b);
     const A = byId.get(a) ?? after.atoms.get(a);
@@ -712,7 +752,14 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const d = dist(pa, pb);
     const ra = element(A.el).r;
     const rb = element(B.el).r;
-    const s = d - ra - rb > 6 ? lerp(ra + 3, d - rb - 3, shareAt(A, B)) : lerp(ra, d - rb, 0.5);
+    let s = d - ra - rb > 6 ? lerp(ra + 3, d - rb - 3, shareAt(A, B)) : lerp(ra, d - rb, 0.5);
+    if (clear) {
+      // What is free between the two discs on this strand's own line, less the room the electrons take.
+      const need = along ? SIDE + DOT_ALONG : DOT + 0.8;
+      const lo = Math.sqrt(Math.max(0, ra * ra - o * o)) + need;
+      const hi = d - Math.sqrt(Math.max(0, rb * rb - o * o)) - need;
+      s = hi > lo ? lerp(lo, hi, shareAt(A, B)) : (lo + hi) / 2;
+    }
     return add(add(pa, scale(u, s)), scale(perp(u), o));
   };
 
@@ -723,9 +770,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     if (!pa || !pb) return;
     const u = norm(sub(pb, pa));
     const nn = scale(perp(u), o);
-    pouch(add(add(pa, scale(u, R(a) - 3)), nn), add(sub(pb, scale(u, R(b) - 3)), nn), strandWidth(n), cls, op);
+    pouch(add(add(pa, scale(u, inset(a, o))), nn), add(sub(pb, scale(u, inset(b, o))), nn), strandWidth(n), cls, op);
     const c = sharePoint(a, b, o);
-    if (dots && c) electrons(c, u, 2, n <= 1, cls, op);
+    if (dots && c) electrons(c, u, 2, n <= 1 || (clear && Math.abs(o) < 0.01), cls, op);
   };
 
   const plainBond = (a: string, b: string, order: number, op0: number) => {
@@ -847,6 +894,33 @@ export function drawPairs(inp: PairsInput): PairsOutput {
    * Marked with a small − and + and a dotted line between the two places.
    */
   let pullCount = 0;
+  /**
+   * The pull between a place with electrons to spare and one short of them, as lines of force: they
+   * leave the one, bow out and come together on the other. The nearer the two, the more of them
+   * there are to be seen and the stronger they are (the force grows as the distance shrinks).
+   */
+  const force = (p: Vec, q: Vec, fromNeg: boolean, op: number, id: string): string[] => {
+    const d = dist(p, q);
+    const near = clamp(Math.pow(46 / Math.max(d, 24), 1.25), 0, 1);
+    const n = perp(norm(sub(q, p)));
+    const out = [
+      `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f1(p.x)}" y1="${f1(p.y)}" x2="${f1(q.x)}" y2="${f1(q.y)}"><stop offset="0" class="q-${fromNeg ? 'neg' : 'pos'}"/><stop offset="1" class="q-${fromNeg ? 'pos' : 'neg'}"/></linearGradient></defs>`,
+    ];
+    // (Close up they run almost straight across the gap.)
+    const bow = Math.min(d * 0.17, 15);
+    for (const k of d < 22 ? [0, -1, 1] : [0, -1, 1, -2, 2]) {
+      const line = op * (0.16 + 0.74 * near) * [1, 0.8, 0.5][Math.abs(k)];
+      if (line < 0.03) continue;
+      const s = scale(n, k * bow);
+      const root = scale(n, k * (d < 22 ? 3.4 : 2));
+      const a = add(p, root);
+      const b = add(q, root);
+      const c1 = add(lerpV(a, b, 0.3), s);
+      const c2 = add(lerpV(a, b, 0.7), s);
+      out.push(`<path class="pull line" style="stroke:url(#${id})" d="M${f1(a.x)} ${f1(a.y)}C${f1(c1.x)} ${f1(c1.y)} ${f1(c2.x)} ${f1(c2.y)} ${f1(b.x)} ${f1(b.y)}" stroke-width="${f1(1.1 + 1.5 * near)}" opacity="${line.toFixed(2)}"/>`);
+    }
+    return out;
+  };
   const pulls = () => {
     if (!step?.pulls?.length) return;
     const adj = adjacency(topo);
@@ -883,7 +957,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const to = sub(pb, scale(u, R(b) + 2));
       const op = show * Math.min(opacity(a), opacity(b));
       if (dist(from, to) > 6 && op > 0.01) {
-        if (inp.cause) {
+        if (inp.cause && clear) {
+          under.push(...force(from, to, la.sign < 0, op, `${inp.uid ?? 'p'}-pull${pullCount++}`));
+        } else if (inp.cause) {
           // The place with electrons to spare and the place short of them draw each other: a band
           // from one colour to the other, stronger the nearer they are.
           const near = clamp(1 - (dist(from, to) - 14) / 220, 0, 1);
@@ -1025,6 +1101,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     sea();
     pulls();
     plateElectrons(o);
+    if (edges.length) o.under.unshift(...edges);
     return o;
   };
 
@@ -1206,7 +1283,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const inner = (a: string, b: string, o: number) => {
     const pa = pos.get(a)!;
     const pb = pos.get(b)!;
-    return add(sub(pb, scale(norm(sub(pb, pa)), R(b) - 3)), scale(across(a, b), o));
+    return add(sub(pb, scale(norm(sub(pb, pa)), inset(b, o))), scale(across(a, b), o));
   };
 
   /** Where a single electron sits at its source or destination. */
@@ -1423,10 +1500,13 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const pb = pos.get(b.b)!;
     const u = norm(sub(pb, pa));
     for (let i = 0; i < stable; i++) {
-      const nn = scale(perp(u), lerp(offB[i] ?? 0, offA[i] ?? 0, e));
-      pouch(add(add(pa, scale(u, R(b.a) - 3)), nn), add(sub(pb, scale(u, R(b.b) - 3)), nn), wide, '', op);
-      const c = sharePoint(b.a, b.b, lerp(offB[i] ?? 0, offA[i] ?? 0, e));
-      if (c && !aside(b.a)) electrons(c, u, 2, Math.max(ob, oa) <= 1, '', op);
+      const o = lerp(offB[i] ?? 0, offA[i] ?? 0, e);
+      const nn = scale(perp(u), o);
+      pouch(add(add(pa, scale(u, inset(b.a, o))), nn), add(sub(pb, scale(u, inset(b.b, o))), nn), wide, '', op);
+      // ('clear': its two electrons lie along it in a multiple bond and side by side in a single one, whichever it is now.)
+      const flat = clear ? Math.abs(o) < 2.5 : Math.max(ob, oa) <= 1;
+      const c = sharePoint(b.a, b.b, o, !flat);
+      if (c && !aside(b.a)) electrons(c, u, 2, flat, '', op);
     }
     if (stay % 2 === 1) {
       // One electron of a strand stays while its partner leaves or a new one arrives: half a pouch, on the side the others do not use.
@@ -1545,7 +1625,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       c1 = sharePoint(hold, other, oD);
       if (m.pair) {
         w1 = strandWidth(nD);
-        acr1 = nD <= 1;
+        acr1 = nD <= 1 || (clear && Math.abs(oD) < 0.01);
       } else {
         lat1 = scale(across(hold, other), SIDE * m.side1);
         w1 = WH;
@@ -1562,7 +1642,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       if (m.pair) {
         // (Stretched thin while the atom it holds is being drawn away.)
         w0 = strandWidth(nS) * thin;
-        acr0 = nS <= 1;
+        acr0 = nS <= 1 || (clear && Math.abs(oS) < 0.01);
       } else {
         lat0 = scale(across(hold, other), SIDE * m.side0);
         w0 = WH;
@@ -1648,5 +1728,5 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     electron(at(u), flying ? ' hot fly' : ' hot', 1, flying ? FLY * inp.eScale : DOT);
   }
 
-  return finish({ under, over, charges, avoid, now: chargeNow() });
+  return finish({ under, over, charges, avoid, now: chargeNow(), turn: e });
 }

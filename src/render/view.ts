@@ -5,7 +5,7 @@
 import { prettyFormula, prettyText } from '../chem/format';
 import { METALS, bondLength, element } from '../chem/elements';
 import { electronDomains, lonePairAngles } from '../chem/geometry';
-import { plateSlot, tallyBox, type ArrowAnim, type Keyframe, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
+import { plateSlot, reachOf, reachPairs, tallyBox, type ArrowAnim, type Keyframe, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
 import { allComponents, component, formalCharge, oxidationState, type Atom, type Lens, type World } from '../engine/world';
 import { inRegion } from '../stage/stages';
 import {
@@ -29,7 +29,7 @@ import {
   type Vec,
 } from '../util/math';
 import { hashString } from '../util/rng';
-import { blendDomains, bystanders, chargeOn, drawPairs, drawSolids, stableDomains, stableFreeAngle, turnOf, type ChargeLaw } from './pairs';
+import { blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, stableDomains, stableFreeAngle, turnOf, type ChargeLaw } from './pairs';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const f1 = (n: number) => n.toFixed(1);
@@ -73,9 +73,13 @@ export interface DrawOptions {
    * the electrons). 'tangible': 'cause', with the heat of a reaction shown at the moment it
    * happens, on the molecules themselves (for a timeline compiled with `tangible`).
    * 'reach', 'snap', 'meet': drawn as 'tangible' (for a timeline compiled with `reach`, `reach: 'stiff'`,
-   * or `reach: 'firm'` and `encounter`).
+   * or `reach: 'firm'` and `encounter`). 'force': for a timeline compiled with `instant` as well.
+   * 'clear': the same laws as 'force', with marks that read at a glance: how far an atom is short of
+   * electrons or has more of them tints the atom itself, and only what has a charge as a whole (an
+   * ion) shines; pouches are solid; what moves fast leaves a wake; heat is a wave that pushes what
+   * it passes (docs/plan/depiction.md 2.10).
    */
-  look?: 'color' | 'glow' | 'cause' | 'tangible' | 'reach' | 'snap' | 'meet' | 'force';
+  look?: Look;
   /**
    * Which colour means which charge in the 'glow' look. 'red-positive': red where electrons are
    * short, blue where there are more. 'red-negative': the other way round, as electrostatic
@@ -85,6 +89,10 @@ export interface DrawOptions {
   /** The heat of a reaction at the moment it happens (flash, ring, the shaking round about). On unless false. */
   heat?: boolean;
 }
+
+export type Look = 'color' | 'glow' | 'cause' | 'tangible' | 'reach' | 'snap' | 'meet' | 'force' | 'clear';
+/** Looks for a timeline whose molecules move as bodies moved by forces. */
+const TANGIBLE = new Set<Look | undefined>(['tangible', 'reach', 'snap', 'meet', 'force', 'clear']);
 
 /** Where an ion's charge is written: an offset from one of its atoms, in the world's coordinates. */
 interface IonLabel {
@@ -112,6 +120,7 @@ export class StageView {
   private dyn: SVGGElement;
   private tl: Timeline | null = null;
   private boxes: Box[] = [];
+  private roam = { x: false, y: false };
   /** The molecules each step is about: framed by the camera, drawn clearly while the rest steps back. */
   private actors: Set<string>[] = [];
   private cam: Box | null = null;
@@ -140,12 +149,19 @@ export class StageView {
     this.dyn.innerHTML = '';
   }
 
-  setTimeline(tl: Timeline): void {
+  /**
+   * `bleed`: the water or the air goes on past the edges of the stage. `roam`: and so may the
+   * camera, which then keeps what the step is about in the middle of the picture instead of
+   * stopping at the edge.
+   */
+  setTimeline(tl: Timeline, opt: { bleed?: boolean; roam?: boolean } = {}): void {
     this.tl = tl;
     const st = tl.stage;
+    const open = opt.bleed && (st.name === 'solution' || st.name === 'gas');
+    this.roam = { x: !!opt.roam && (!!open || (!!opt.bleed && st.name === 'interface')), y: !!opt.roam && !!open };
     this.svg.setAttribute('viewBox', `0 0 ${st.width} ${st.height}`);
     this.svg.dataset.stage = st.name;
-    this.bg.innerHTML = st.background();
+    this.bg.innerHTML = (opt.bleed ? pastEdges(tl) : '') + st.background();
     // (A stage drawn without a page, as in the unit tests, has no elements to look through.)
     this.edgeLabels = [...(this.bg.querySelectorAll?.<SVGTextElement>('text.bg-label:not([text-anchor])') ?? [])].map((el) => ({ el, x: +el.getAttribute('x')! }));
     this.collective = tl.steps.some((s) => s.tally.length > 0);
@@ -226,8 +242,8 @@ export class StageView {
     const cx = (x0 + x1) / 2;
     const cy = (y0 + y1) / 2;
     return {
-      x: clamp(cx - w / 2, 0, st.width - w),
-      y: clamp(cy - h / 2, 0, st.height - h),
+      x: this.roam.x ? cx - w / 2 : clamp(cx - w / 2, 0, st.width - w),
+      y: this.roam.y ? cy - h / 2 : clamp(cy - h / 2, 0, st.height - h),
       w,
       h,
     };
@@ -245,9 +261,14 @@ export class StageView {
     else h = w / aspect;
     const cx = b.x + b.w / 2;
     const cy = b.y + b.h / 2;
-    const x = w >= st.width ? (st.width - w) / 2 : clamp(cx - w / 2, 0, st.width - w);
-    const y = h >= st.height ? (st.height - h) / 2 : clamp(cy - h / 2, 0, st.height - h);
-    return { x, y, w, h };
+    // (Where it may roam: past the edge by a part of what is seen, so that some of the stage's water is always there.)
+    const along = (c: number, size: number, stage: number, free: boolean): number => {
+      if (!free) return size >= stage ? (stage - size) / 2 : clamp(c - size / 2, 0, stage - size);
+      const over = 0.3 * size;
+      const [lo, hi] = [-over, stage - size + over];
+      return lo > hi ? (stage - size) / 2 : clamp(c - size / 2, lo, hi);
+    };
+    return { x: along(cx, w, st.width, this.roam.x), y: along(cy, h, st.height, this.roam.y), w, h };
   }
 
   /**
@@ -359,7 +380,8 @@ export class StageView {
     const basePos = new Map(pos);
 
     // Thermal motion, molecule by molecule.
-    if (opt.motion) {
+    if (opt.motion && opt.look === 'clear') this.warmth(step, t, pos, opt, evented, w0, w1);
+    else if (opt.motion) {
       const parent = new Map<string, string>();
       const find = (x: string): string => {
         let r = x;
@@ -386,7 +408,7 @@ export class StageView {
         const c = centroid(ids.map((i) => pos.get(i)!));
         const temp = this.tempAt(c, step, t);
         const h = hashString(root);
-        const warm = opt.heat !== false && (opt.look === 'tangible' || opt.look === 'reach' || opt.look === 'snap' || opt.look === 'meet' || opt.look === 'force') && step ? heatOf(step) : null;
+        const warm = opt.heat !== false && TANGIBLE.has(opt.look) && step ? heatOf(step) : null;
         const amp = warm ? 1.3 * temp * stillness(warm, c, step!, t) + shaking(warm, c, step!, t)
           : 1.3 * temp + (opt.look === 'cause' ? this.kick(c, step, t, w1, basePos) : 0);
         const fq = 0.8 * Math.sqrt(temp);
@@ -520,7 +542,8 @@ export class StageView {
     const win = { pre, during, post, settle, prog, cue, frac };
     if (this.svg.dataset.style !== (opt.style ?? 'lines')) this.svg.dataset.style = opt.style ?? 'lines';
     // 'cause' is the glow look with one more rule: what changes is drawn as the effect of what moves.
-    const tangible = opt.look === 'tangible' || opt.look === 'reach' || opt.look === 'snap' || opt.look === 'meet' || opt.look === 'force';
+    const tangible = TANGIBLE.has(opt.look);
+    const clear = opt.look === 'clear';
     const cause = tangible || opt.look === 'cause';
     const glow = cause || opt.look === 'glow';
     const law: ChargeLaw = tangible ? 'firm' : cause ? 'count' : 'spread';
@@ -529,12 +552,21 @@ export class StageView {
       if (cause) this.svg.dataset.cause = '1';
       else delete this.svg.dataset.cause;
     }
+    if ((this.svg.dataset.skin ?? '') !== (clear ? 'clear' : '')) {
+      if (clear) this.svg.dataset.skin = 'clear';
+      else delete this.svg.dataset.skin;
+    }
     if (this.svg.dataset.palette !== (opt.palette ?? 'red-positive')) this.svg.dataset.palette = opt.palette ?? 'red-positive';
     // Where electrons are the subject (a scene with reactions), the solvent steps back to one quiet
     // colour. Where the solvent itself is the subject (evaporation, ice), it keeps its colours.
     const quiet = tl.steps.some((s) => s.arrows.length > 0 || !!s.shifts?.length) ? 'quiet' : 'plain';
     if (this.svg.dataset.crowd !== quiet) this.svg.dataset.crowd = quiet;
-    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid }) : null;
+    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear }) : null;
+    if (clear && step) {
+      // Heat first, then wakes: both lie under the molecules, which stay in sight at the very moment they change.
+      if (opt.heat !== false) out.push(heatUnder(step, t, this.uid));
+      out.push(...wakes(step, t, atoms, opacity));
+    }
     if (pairs) out.push(...drawSolids(step?.before ?? topo, step ? after : topo, pos, !step ? 1 : pre ? 0 : during ? prog : 1, (n) => !!tl.stage.electrodes?.[n]));
     // Charge as light: under the atoms and their electrons, so that it reads as something the
     // place has rather than a thing of its own. While charges change, the light changes with them.
@@ -578,6 +610,7 @@ export class StageView {
           q = chargeOn(w, w.atoms.get(a.id)!, law);
         }
         this.lit.set(a.id, q);
+        if (clear) continue;
         // The light comes up from nothing as the charge grows: no threshold at which it pops in.
         const mag = Math.max(Math.abs(q) - 0.04, 0);
         if (mag < 0.01) continue;
@@ -587,7 +620,12 @@ export class StageView {
         if (op < 0.03) continue;
         lights.push(`<circle class="glow" fill="url(#${this.uid}-${q > 0 ? 'pos' : 'neg'})" cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(r)}" opacity="${op.toFixed(2)}"/>`);
       }
-      if (lights.length) {
+      if (clear) lights.push(...this.shine(step, atoms, pos, opacity, !step ? tl.initial : pre ? step.before : during ? null : after, during && step ? (step.instant ? reachPairs(frac, reachOf(step.instant)).charge : pairs?.turn ?? prog) : 0));
+      if (lights.length && clear) {
+        // Strong at the atom's edge, gone a good way out: a light round the ion, not a ring that would read as one more atom.
+        const grad = (id: string) => `<radialGradient id="${this.uid}-${id}" class="glow-${id}"><stop offset="0.3" stop-opacity="0.85"/><stop offset="0.55" stop-opacity="0.5"/><stop offset="0.78" stop-opacity="0.16"/><stop offset="1" stop-opacity="0"/></radialGradient>`;
+        out.push(`<defs>${grad('pos')}${grad('neg')}</defs>`, ...lights);
+      } else if (lights.length) {
         out.push(
           `<defs><radialGradient id="${this.uid}-pos" class="glow-pos"><stop offset="0.25" stop-opacity="0.95"/><stop offset="1" stop-opacity="0"/></radialGradient>` +
             `<radialGradient id="${this.uid}-neg" class="glow-neg"><stop offset="0.25" stop-opacity="0.95"/><stop offset="1" stop-opacity="0"/></radialGradient></defs>`,
@@ -607,6 +645,12 @@ export class StageView {
       const p = pos.get(a.id)!;
       const e = element(a.el);
       const crowd = isCrowd(a);
+      if (clear) {
+        // Water that is held round an ion, or that is what the scene is about, shows which end of it is + and which −: that is what turns it.
+        const q = this.lit.get(a.id) ?? (a.crowd && (!crowd || quiet === 'plain') ? leanOn(topo.atoms.has(a.id) ? topo : after, a) : 0);
+        out.push(...clearAtom(a, p, crowd, opacity(a.id), quiet === 'plain', q));
+        continue;
+      }
       const op = opacity(a.id) * (crowd ? 0.55 : 1);
       out.push(
         `<circle class="atom${crowd ? ' crowd' : ''}${METALS.has(a.el) ? ' metal' : ''}${a.lattice ? ' lat' : ''}"${crowd ? '' : ` data-id="${a.id}"`} cx="${f1(p.x)}" cy="${f1(p.y)}" r="${e.r}" fill="${e.color}" opacity="${f1(op)}"/>`,
@@ -624,6 +668,7 @@ export class StageView {
     // charge is. A label keeps its place on the ion; when the charge changes, the old one fades
     // where it was and the new one comes up in its own place.
     if (glow && opt.lens.charge) {
+      const ionLabels = (W: World) => (clear ? this.ionSigns(W) : this.ionLabels(W));
       const spot = (W: World, ion: IonLabel): Vec | null => {
         const anchor = pos.get(ion.anchor);
         return anchor ? add(anchor, rotate(ion.off, turnOf(W, ion.anchor, pos))) : null;
@@ -633,7 +678,18 @@ export class StageView {
         if (!at || q === 0 || op <= 0.02) return;
         // The same ion, with what is around it changed: its sign goes over to its new place.
         const was = from ? spot(from.W, from.ion) : null;
-        if (from && was) at = lerpV(was, at, from.u);
+        const hub = clear && from && from.ion.anchor === ion.anchor ? pos.get(ion.anchor) : undefined;
+        if (from && was && hub) {
+          // (Round the atom it stands at, a little further out on the way: not across the electrons that stick out of it.)
+          const [p, q0] = [sub(was, hub), sub(at, hub)];
+          const [a0, a1] = [Math.atan2(p.y, p.x), Math.atan2(q0.y, q0.x)];
+          // (Which way round is settled once, from where the ion ends up: the two places may be opposite each other.)
+          const wrap = (x: number) => Math.atan2(Math.sin(x), Math.cos(x));
+          const ref = wrap(Math.atan2(ion.off.y, ion.off.x) - Math.atan2(from.ion.off.y, from.ion.off.x) - turnOf(from.W, ion.anchor, W.atoms));
+          const way = ref + wrap(a1 - a0 - ref);
+          const r = Math.hypot(p.x, p.y) * (1 - from.u) + Math.hypot(q0.x, q0.y) * from.u + 14 * Math.min(1, Math.abs(way)) * Math.sin(Math.PI * from.u);
+          at = add(hub, fromAngle(a0 + way * from.u, r));
+        } else if (from && was) at = lerpV(was, at, from.u);
         out.push(
           `<text class="ionq ${q > 0 ? 'pos' : 'neg'}" data-a="${ion.anchor}" x="${f1(at.x)}" y="${f1(at.y)}" dy="0.36em" opacity="${f1(op * Math.min(...ion.ids.map((id) => opacity(id))))}">${Math.abs(q) > 1 ? Math.abs(q) : ''}${q > 0 ? '+' : '−'}</text>`,
         );
@@ -651,14 +707,17 @@ export class StageView {
       };
       if (during && step) {
         const turn = smooth(clamp((prog - 0.4) / 0.6, 0, 1));
-        const A = new Map(this.ionLabels(step.before).map((x) => [x.key, x]));
-        const Z = new Map(this.ionLabels(after).map((x) => [x.key, x]));
+        const A = new Map(ionLabels(step.before).map((x) => [x.key, x]));
+        const Z = new Map(ionLabels(after).map((x) => [x.key, x]));
         for (const [key, a] of A) {
           // An atom whose electrons leave or arrive one at a time: its number steps with them.
           const stepped = a.ids.length === 1 ? pairs?.charges?.get(a.ids[0]) : undefined;
           const z = Z.get(key);
           if (stepped !== undefined) {
-            label(step.before, a, stepped, 1);
+            // (An atom that becomes an ion has its sign where the ion will have it.)
+            if (clear && z && a.q === 0) label(after, z, stepped, 1);
+            else if (clear && z && z.q !== 0) label(after, z, stepped, 1, { W: step.before, ion: a, u: prog });
+            else label(step.before, a, stepped, 1);
             Z.delete(key);
           } else if (z && z.q === a.q) {
             // The same ion with the same charge: its sign stays. If what is around it changes so
@@ -681,11 +740,11 @@ export class StageView {
           else if (cause) label(after, z, z.q, fit(z) ?? 0);
         }
       } else if (post && step) {
-        const A = new Map(this.ionLabels(step.before).map((x) => [x.key, x.q]));
-        for (const ion of this.ionLabels(after)) label(after, ion, ion.q, cause || A.get(ion.key) === ion.q ? 1 : settle);
+        const A = new Map(ionLabels(step.before).map((x) => [x.key, x.q]));
+        for (const ion of ionLabels(after)) label(after, ion, ion.q, cause || A.get(ion.key) === ion.q ? 1 : settle);
       } else {
         const W = !step ? tl.initial : pre ? step.before : after;
-        for (const ion of this.ionLabels(W)) label(W, ion, ion.q, 1);
+        for (const ion of ionLabels(W)) label(W, ion, ion.q, 1);
       }
     }
 
@@ -791,8 +850,10 @@ export class StageView {
         const extra: number[] = [...keep];
         if (opt.lens.charge && q !== 0) extra.push(stableFreeAngle(w, a.id, pos, keep));
         const ang = stableFreeAngle(w, a.id, pos, extra, Math.PI / 4);
-        const c = add(p, fromAngle(ang, r + 9));
+        const c = add(p, fromAngle(ang, r + (clear ? 12 : 9)));
         const txt = ox > 0 ? `+${ox}` : ox < 0 ? `−${-ox}` : '0';
+        // ('clear': on a small plate of its own, in ink. Red and blue numbers are charges.)
+        if (clear) out.push(`<rect class="oxp" x="${f1(c.x - 3.4 * txt.length - 3)}" y="${f1(c.y - 6.6)}" width="${f1(6.8 * txt.length + 6)}" height="13.2" rx="3" opacity="${f1(opacity(a.id))}"/>`);
         out.push(`<text class="ox" x="${f1(c.x)}" y="${f1(c.y)}" dy="0.35em" opacity="${f1(opacity(a.id))}">${txt}</text>`);
       }
     }
@@ -811,7 +872,8 @@ export class StageView {
     out.push(...moving.over);
     if (pairs) out.push(...pairs.over);
     // Heat, at the moment of the reaction and on the molecules that react.
-    if (tangible && step && opt.heat !== false) out.push(drawHeat(step, t, pos, cam.w / 1000));
+    if (clear && step && opt.heat !== false) out.push(heatOver(step, t, pos, this.uid));
+    else if (tangible && step && opt.heat !== false) out.push(drawHeat(step, t, pos, cam.w / 1000));
 
     // Electrode stage: electrons waiting in each plate, and electrons running through the wire.
     if (tl.stage.electrodes) {
@@ -883,8 +945,10 @@ export class StageView {
     // then follow their target; choosing them every frame made them flicker.
     if (step) {
       const alpha = clamp(t / 0.1, 0, 1);
-      const view = this.boxes[k] ?? cam;
-      const nfs = view.w / 1000;
+      const box = this.boxes[k] ?? cam;
+      const view = clear ? this.fitToElement(box) : box;
+      // Notes are read: as large on the screen as the page's own small text, however close the camera is.
+      const nfs = clear && ew ? ((ew < 600 ? 12.5 : 14.5) / 17) * (view.w / ew) : view.w / 1000;
       const basePos = new Map<string, Vec>();
       for (const [id, a] of step.after.atoms) basePos.set(id, { x: a.x, y: a.y });
       const baseBonds = [...step.after.bonds.values()].filter((b) => b.order > 0);
@@ -899,7 +963,7 @@ export class StageView {
           const at = atoms.find((x) => x.id === (nt.target as { id: string }).id);
           if (at) rr = element(at.el).r;
         }
-        const key = `${k}:${i}`;
+        const key = clear ? `${k}:${i}:${nfs.toFixed(2)}` : `${k}:${i}`;
         let off = this.notePlace.get(key);
         if (!off) {
           const base = this.notePoint(nt.target, basePos, baseBonds, baseAtoms) ?? target;
@@ -926,9 +990,208 @@ export class StageView {
     // Molecule counts over the step (collective mode), in the stage's top-right corner.
     if (step && step.tally.length) out.push(tallyChart(step.tally, t, tl.stage.width));
     // Energy diagram (scenes that use `energy`), under the count chart when both are shown.
-    if (step && tl.steps.some((x) => x.energy)) out.push(energyChart(tl.steps, k, t, tl.stage.width, step.tally.length > 0, cam, tangible));
+    if (step && tl.steps.some((x) => x.energy)) out.push(energyChart(tl.steps, k, t, tl.stage.width, step.tally.length > 0, cam, tangible, clear && ew ? Math.max(1, 1.9 - ew / 700) : 1));
 
     this.dyn.innerHTML = out.join('');
+  }
+
+  /**
+   * The light round what has a charge ('clear'). An atom shines as strongly as the molecule or ion
+   * it belongs to is charged as a whole: a water molecule, whose atoms are a little + and a little −,
+   * does not shine; an ion shines all round, in one colour. The charge is added up from where the
+   * electrons are at this moment (`lit`), so it changes exactly as they change hands. `w`: the world
+   * whose molecules count, null while bonds change (`g`: how far that has come).
+   */
+  private shine(step: StepAnim | undefined, atoms: Atom[], pos: Map<string, Vec>, opacity: (id: string) => number, w: World | null, g: number): string[] {
+    const sums = (W: World): Map<string, number> => {
+      const m = new Map<string, number>();
+      for (const c of wholes(W)) {
+        let q = 0;
+        let any = false;
+        for (const id of c.ids) {
+          const v = this.lit.get(id);
+          if (v !== undefined) {
+            q += v;
+            any = true;
+          }
+        }
+        if (any) for (const id of c.ids) m.set(id, q);
+      }
+      return m;
+    };
+    const A = w ? sums(w) : sums(step!.before);
+    const Z = w ? null : sums(step!.after);
+    const out: string[] = [];
+    // (Inside a crystal + and − stand side by side and cancel: the atoms' colour tells them apart, with little light.)
+    const inCrystal = (W: World | undefined) => new Set(W ? [...W.crystals.values()].filter((ids) => ids.length > 1 && !ids.some((id) => W.atoms.get(id)?.lattice)).flat() : []);
+    const was = inCrystal(w ?? step?.before), now = inCrystal(w ?? step?.after);
+    for (const a of atoms) {
+      if (a.crowd) continue;
+      const calm = 1 - 0.62 * (was.has(a.id) ? 1 - g : 0) - 0.62 * (now.has(a.id) ? g : 0);
+      const own = this.lit.get(a.id) ?? 0;
+      const q0 = A.get(a.id) ?? own;
+      const q = Z ? lerp(q0, Z.get(a.id) ?? own, g) : q0;
+      const mag = Math.max(0, Math.abs(q) - 0.03);
+      const op = 0.8 * (1 - Math.exp(-Math.pow(mag / 0.72, 1.6))) * opacity(a.id) * (w ? (now.has(a.id) ? 0.38 : 1) : calm);
+      if (op < 0.02) continue;
+      const p = pos.get(a.id)!;
+      const r = element(a.el).r + 13 + 9 * Math.pow(Math.min(mag, 3), 0.8);
+      out.push(`<circle class="glow" fill="url(#${this.uid}-${q > 0 ? 'pos' : 'neg'})" cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(r)}" opacity="${op.toFixed(2)}"/>`);
+    }
+    return out;
+  }
+
+  /**
+   * Thermal motion ('clear'): every molecule drifts and rocks a little round where it is, also while
+   * it is on its way somewhere, so that nothing slides across like a cut-out and nothing starts or
+   * stops shaking all at once. What is about to react goes still as the strain on it grows, and
+   * shivers (it holds against a pull); after the instant it takes up its motion again. The heat of
+   * the reaction runs outward as a wave that pushes what it passes and leaves it shaking harder.
+   */
+  private warmth(step: StepAnim | undefined, t: number, pos: Map<string, Vec>, opt: DrawOptions, evented: boolean, w0: number, w1: number): void {
+    const tl = this.tl!;
+    const change = step ? turnover(step, evented, w0, w1) : null;
+    const early = !step || t < change!.at;
+    const W = !step ? tl.initial : early ? step.before : step.after;
+    const heat = opt.heat !== false && step ? heatOf(step) : null;
+    const reacting = new Set(heat?.ids ?? []);
+    const list = wholes(W);
+    // Molecules that come up in this step are not in the world before it.
+    const late = step && early && step.appear.size ? wholes(step.after).filter((c) => c.ids.every((id) => step.appear.has(id))) : [];
+    const c0 = opt.clock * 6.283;
+    for (const c of [...list, ...late]) {
+      const ps: Vec[] = [];
+      for (const id of c.ids) {
+        const p = pos.get(id);
+        if (p) ps.push(p);
+      }
+      if (!ps.length) continue;
+      const mid = centroid(ps);
+      // (Read over a stretch up and down, so that what crosses from water into air does not change its ways in one frame.)
+      const temp = [-36, -18, 0, 18, 36].reduce((sum, y) => sum + this.tempAt({ x: mid.x, y: mid.y + y }, step, t), 0) / 5;
+      const changes = !!step && change!.changed.has(c.key);
+      let env = 1;
+      let shiver = 0;
+      if (step && changes) {
+        const dt = (t - change!.at) * step.duration;
+        env = dt < 0 ? smooth(clamp((-dt - 0.03) / Math.max(0.05, Math.min(0.5, change!.at * step.duration - 0.03)), 0, 1))
+          : smooth(clamp((dt - 0.12) / Math.max(0.05, Math.min(0.7, (1 - change!.at) * step.duration - 0.12)), 0, 1));
+        if (step.instant && dt < 0 && w1 > w0) {
+          const K = reachOf(step.instant);
+          const strain = clamp(((t - w0) / (w1 - w0) - K.start) / (K.snap - K.start), 0, 1);
+          shiver = 1.25 * strain * strain;
+        }
+      }
+      let amp = 1.3 * temp * env;
+      let push: Vec | null = null;
+      if (heat && step) {
+        // (Begins within a few frames of the blow, and is over by the end of the step, whatever is left of it.)
+        const over = smooth(clamp(((1 - t) * step.duration) / 0.35, 0, 1));
+        const begun = clamp(((t - lastAt(heat, t)) * step.duration) / 0.06, 0, 1);
+        amp = lerp(amp, amp * stillness(heat, mid, step, t), over) + shaking(heat, mid, step, t) * (changes ? 0.35 * env : 1) * over * begun;
+        if (!c.fixed && !c.ids.some((id) => reacting.has(id))) push = shove(heat, mid, step, t);
+      }
+      // (One pace for all, whatever the temperature: a pace that changes throws the whole phase about, the
+      // more the longer the page has been open. Warmth shows in how far they go, and in a quicker tremble.)
+      const fq = 0.8 + 0.12 * (((c.hash >> 7) % 100) / 100 - 0.5);
+      const hot = Math.max(0, temp - 1) * env;
+      const p1 = (c.hash % 1000) / 159;
+      const p2 = ((c.hash >> 10) % 1000) / 159;
+      const p3 = ((c.hash >> 5) % 1000) / 159;
+      // Two tones each way: a drift that does not visibly repeat.
+      let dx = amp * (0.8 * Math.sin(c0 * fq + p1) + 0.35 * Math.sin(c0 * fq * 1.83 + p2));
+      let dy = amp * (0.8 * Math.cos(c0 * fq * 1.13 + p2) + 0.35 * Math.sin(c0 * fq * 2.07 + p3));
+      if (hot > 0) {
+        dx += 0.8 * hot * Math.sin(c0 * 2.3 + p3);
+        dy += 0.8 * hot * Math.sin(c0 * 2.5 + p1);
+      }
+      if (shiver) {
+        dx += shiver * Math.sin(c0 * 13 + p1);
+        dy += shiver * Math.sin(c0 * 14.3 + p2);
+      }
+      if (push) {
+        dx += push.x;
+        dy += push.y;
+      }
+      const rock = ps.length > 1 && !c.fixed ? 0.026 * (amp / 1.3) * Math.sin(c0 * fq * 0.71 + p3) : 0;
+      const cos = Math.cos(rock);
+      const sin = Math.sin(rock);
+      for (const id of c.ids) {
+        const p = pos.get(id);
+        if (!p) continue;
+        const x = p.x - mid.x;
+        const y = p.y - mid.y;
+        pos.set(id, { x: mid.x + x * cos - y * sin + dx, y: mid.y + x * sin + y * cos + dy });
+      }
+    }
+  }
+
+  /**
+   * Where the sign of an ion is written ('clear'): against the ion's own edge, beside the atom that
+   * carries the most of its charge if there is room there, clear of its electrons, of its neighbours
+   * and of other signs. Of all places round all its atoms the best one is taken, once, from the
+   * world's own coordinates; it is kept as an offset from that atom and turns with the ion.
+   */
+  private signCache = new WeakMap<World, IonLabel[]>();
+  private ionSigns(w: World): IonLabel[] {
+    let list = this.signCache.get(w);
+    if (list) return list;
+    list = [];
+    // (The same at the end of a step and at the start of the next.)
+    const next = this.tl?.steps.find((s, j, all) => s.before === w || (j > 0 && all[j - 1].after === w));
+    const pulls = next?.pulls ?? [];
+    const solid = new Set([...w.crystals.values()].flat());
+    const metalPiece = new Set([...w.crystals.values()].filter((ids) => ids.some((id) => w.atoms.get(id)?.lattice)).flat());
+    const all = [...w.atoms.values()].filter((a) => !a.gone);
+    const wpos = new Map(all.map((a) => [a.id, { x: a.x, y: a.y }]));
+    const taken: Vec[] = [];
+    for (const ids of allComponents(w)) {
+      const first = w.atoms.get(ids[0])!;
+      if (first.crowd || first.gone || ids.some((id) => w.atoms.get(id)!.lattice || (solid.has(id) && !metalPiece.has(id)))) continue;
+      const mine = ids.map((id) => w.atoms.get(id)!);
+      const q = mine.reduce((sum, a) => sum + formalCharge(w, a), 0);
+      const inIon = new Set(ids);
+      // Half the width and height of what is written, and how far a point is from that box.
+      const hw = Math.abs(q) > 1 ? 11.5 : 6;
+      const hh = Math.abs(q) > 1 ? 7 : 6;
+      const gapTo = (p: Vec, s: Vec) => Math.hypot(Math.max(0, Math.abs(p.x - s.x) - hw), Math.max(0, Math.abs(p.y - s.y) - hh));
+      const links = [...w.bonds.values()].filter((b) => b.order > 0 && inIon.has(b.a) && inIon.has(b.b)).map((b) => ({ a: w.atoms.get(b.a)!, b: w.atoms.get(b.b)!, wide: b.order >= 2 ? 13 : 7 }));
+      const share = new Map(mine.map((a) => [a.id, chargeOn(w, a, 'firm') * Math.sign(q || 1)]));
+      const top = Math.max(...share.values());
+      const partners = pulls.filter((x) => inIon.has(x.a) !== inIon.has(x.b)).map((x) => w.atoms.get(inIon.has(x.a) ? x.b : x.a)).filter((x): x is Atom => !!x);
+      const tips: Vec[] = [];
+      for (const a of mine) for (const d of stableDomains(w, a.id, wpos)) tips.push(add(a, fromAngle(d.angle, element(a.el).r + 6)));
+      let best: { p: Vec; a: Atom; cost: number } | null = null;
+      for (const a of mine) {
+        for (let k = 0; k < 24; k++) {
+          const ang = -Math.PI / 4 + (((k % 2 ? 1 : -1) * Math.ceil(k / 2)) * Math.PI) / 12;
+          for (const gap of [9, 12, 15, 19, 24, 31]) {
+            const p = add(a, fromAngle(ang, element(a.el).r + gap));
+            // Up and to the right, close by, at the atom that carries the charge: as far as nothing is in the way.
+            let cost = 0.35 * (gap - 9) + 3.2 * angDist(ang, -Math.PI / 4) + 9 * (top - share.get(a.id)!);
+            // Not in a pocket between the ion's own atoms, even one it fits into: the sign belongs to the outside.
+            let round = 0;
+            for (const b of mine) round += Math.max(0, 1 - (dist(p, b) - element(b.el).r) / 26);
+            cost += 9 * Math.max(0, round - 1.2);
+            for (const b of all) {
+              const d = gapTo(p, b) - element(b.el).r;
+              const room = b.crowd ? 1.5 : inIon.has(b.id) ? 2.5 : 18;
+              if (d < room) cost += (room - d) * (b.crowd ? 2.5 : inIon.has(b.id) ? 7 : 2);
+            }
+            for (const s of tips) cost += Math.max(0, 8.5 - gapTo(p, s)) * 5;
+            for (const l of links) for (const u of [0.3, 0.5, 0.7]) cost += Math.max(0, l.wide + 2 - gapTo(p, lerpV(l.a, l.b, u))) * 4;
+            for (const s of taken) cost += Math.max(0, 30 - dist(p, s)) * 2;
+            // What it is about to be drawn to will be on that side.
+            for (const o of partners) cost += 26 * Math.max(0, 1 - angDist(ang, Math.atan2(o.y - a.y, o.x - a.x)) / 1.4);
+            if (!best || cost < best.cost - 1e-6) best = { p, a, cost };
+          }
+        }
+      }
+      if (q !== 0) taken.push(best!.p);
+      list.push({ key: [...ids].sort().join(' '), ids, q, anchor: best!.a.id, off: sub(best!.p, best!.a) });
+    }
+    this.signCache.set(w, list);
+    return list;
   }
 
   /** Lone pairs (two dots) and unpaired electrons (one dot) around an atom. */
@@ -1521,6 +1784,47 @@ export class StageView {
   }
 }
 
+/** The molecules, ions and loose atoms of a world, each as one body ('clear'). */
+interface Whole {
+  ids: string[];
+  key: string;
+  hash: number;
+  /** Part of a crystal or a piece of metal: held in place, it does not turn. */
+  fixed: boolean;
+}
+const wholeCache = new WeakMap<World, Whole[]>();
+function wholes(w: World): Whole[] {
+  let list = wholeCache.get(w);
+  if (list) return list;
+  const packed = new Set([...w.crystals.values()].flat());
+  list = allComponents(w).map((ids) => {
+    const sorted = [...ids].sort();
+    return { ids, key: sorted.join(' '), hash: hashString(sorted[0]), fixed: ids.some((id) => packed.has(id) || !!w.atoms.get(id)?.lattice) };
+  });
+  wholeCache.set(w, list);
+  return list;
+}
+
+/**
+ * The moment of a step at which its molecules become other molecules, and which bodies (Whole.key)
+ * are only in one of the two worlds. A step that changes no bonds has no such moment (`at` past its end).
+ */
+interface Turnover {
+  at: number;
+  changed: Set<string>;
+}
+const turnoverCache = new WeakMap<StepAnim, Turnover>();
+function turnover(step: StepAnim, evented: boolean, w0: number, w1: number): Turnover {
+  let v = turnoverCache.get(step);
+  if (v) return v;
+  const A = new Set(wholes(step.before).map((c) => c.key));
+  const Z = new Set(wholes(step.after).map((c) => c.key));
+  const changed = new Set([...A].filter((k) => !Z.has(k)).concat([...Z].filter((k) => !A.has(k))));
+  v = { at: !changed.size ? 2 : evented ? 0.5 : step.strike ?? (w0 + w1) / 2, changed };
+  turnoverCache.set(step, v);
+  return v;
+}
+
 /** The molecules a step is about: whole molecules of the atoms it changes or moves on purpose. */
 function stepActors(step: StepAnim): Set<string> {
   const out = new Set<string>();
@@ -1779,7 +2083,7 @@ function heatAt(h: Heat, step: StepAnim, dt: number, pos: Map<string, Vec>, u: n
   return out;
 }
 
-function energyChart(steps: StepAnim[], k: number, t: number, stageWidth: number, below: boolean, cam: Box, atStrike = false): string {
+function energyChart(steps: StepAnim[], k: number, t: number, stageWidth: number, below: boolean, cam: Box, atStrike = false, larger = 1): string {
   // Under the count chart (whole stage in view), else pinned to the view's top-right corner.
   let fs: number;
   let box: Box;
@@ -1788,7 +2092,7 @@ function energyChart(steps: StepAnim[], k: number, t: number, stageWidth: number
     const tb = tallyBox(stageWidth);
     box = { x: tb.x, y: tb.y + tb.h + 12 * fs, w: tb.w, h: 132 * fs };
   } else {
-    fs = cam.w / 1000;
+    fs = (cam.w / 1000) * larger;
     const w = 280 * fs;
     box = { x: cam.x + cam.w - 20 * fs - w, y: cam.y + 20 * fs, w, h: 124 * fs };
   }
@@ -1860,6 +2164,171 @@ function energyChart(steps: StepAnim[], k: number, t: number, stageWidth: number
     }
   }
   return s + '</g>';
+}
+
+/*
+ * Heat in the 'clear' look. The same heat, moment and strength as above, drawn so that the molecules
+ * themselves stay in sight in the instant they change: a burst of white under them and a wave that
+ * runs out from them over the background, a bright crest with a shadow before it (white alone does
+ * not show on a pale ground). What the wave passes is pushed outward and comes back (shove). Heat
+ * taken in is the reverse: a cold wave closes in on the molecules and draws what is round them in.
+ */
+function heatUnder(step: StepAnim, t: number, uid: string): string {
+  const h = heatOf(step);
+  if (!h) return '';
+  const exo = h.dH < 0;
+  let out = '';
+  h.ats.forEach((at, i) => {
+    const dt = (t - at) * step.duration;
+    if (dt < 0 || dt > HEAT_LIFE) return;
+    const burst = Math.min(1, 2.4 * h.s) * (dt < 0.03 ? dt / 0.03 : Math.exp(-(dt - 0.03) / 0.16));
+    if (burst > 0.02) out += `<circle class="burst" cx="${f1(h.site.x)}" cy="${f1(h.site.y)}" r="${f1(h.r0 * (exo ? 1.35 : 1.1))}" fill="url(#${uid}-burst${i})" opacity="${burst.toFixed(2)}"/>`
+      + `<defs><radialGradient id="${uid}-burst${i}" class="burst-${exo ? 'exo' : 'endo'}"><stop offset="0.45" stop-opacity="1"/><stop offset="1" stop-opacity="0"/></radialGradient></defs>`;
+    const r = heatRing(h, dt);
+    const fade = Math.pow(1 - dt / HEAT_LIFE, exo ? 1.1 : 0.7) * clamp(dt / 0.04, 0, 1);
+    const op = Math.min(1, 2.2 * h.s) * fade;
+    if (op <= 0.02) return;
+    // The crest is a band of fixed width at r; a little of the wave runs before it as a shadow.
+    const w = 7 + 9 * h.s;
+    const R = r + 0.8 * w;
+    const at0 = (x: number) => Math.max(0, x / R).toFixed(3);
+    out += `<defs><radialGradient id="${uid}-wave${i}" class="wave-${exo ? 'exo' : 'endo'}">`
+      + `<stop class="crest" offset="${at0(r - 3 * w)}" stop-opacity="0"/><stop class="crest" offset="${at0(r - 0.4 * w)}" stop-opacity="0.95"/>`
+      + `<stop class="shade" offset="${at0(r - 0.1 * w)}" stop-opacity="0.3"/><stop class="shade" offset="1" stop-opacity="0"/></radialGradient></defs>`
+      + `<circle class="wave" cx="${f1(h.site.x)}" cy="${f1(h.site.y)}" r="${f1(R)}" fill="url(#${uid}-wave${i})" opacity="${op.toFixed(2)}"/>`;
+  });
+  return out ? `<g class="heat ${exo ? 'exo' : 'endo'}">${out}</g>` : '';
+}
+
+/** What of the heat lies over the molecules: a brief sheen, thin enough to see them through. */
+function heatOver(step: StepAnim, t: number, pos: Map<string, Vec>, _uid: string): string {
+  const h = heatOf(step);
+  if (!h) return '';
+  const exo = h.dH < 0;
+  let out = '';
+  for (const at of h.ats) {
+    const dt = (t - at) * step.duration;
+    if (dt < 0 || dt > HEAT_LIFE) continue;
+    const op = Math.min(0.16, 0.5 * h.s) * (dt < 0.03 ? dt / 0.03 : Math.exp(-(dt - 0.03) / 0.11));
+    if (op <= 0.02) continue;
+    for (const id of h.ids) {
+      const p = pos.get(id);
+      const a = step.after.atoms.get(id);
+      if (p && a) out += `<circle class="sheen" cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(element(a.el).r + 1)}" opacity="${op.toFixed(2)}"/>`;
+    }
+  }
+  return out ? `<g class="heat ${exo ? 'exo' : 'endo'}">${out}</g>` : '';
+}
+
+/**
+ * How far the wave of heat has pushed what is at `p`: outward as it passes (inward for heat taken
+ * in), quickly, and then back. Less the farther from the reaction.
+ */
+function shove(h: Heat, p: Vec, step: StepAnim, t: number): Vec | null {
+  const dt = (t - lastAt(h, t)) * step.duration;
+  if (dt <= 0) return null;
+  const v = sub(p, h.site);
+  const d = Math.hypot(v.x, v.y);
+  if (d < 1) return null;
+  let since = dt;
+  if (h.dH < 0 && d > h.r0) {
+    // The moment the front (heatRing) got here; it never gets farther than its own reach.
+    const x = 1 - (d - h.r0) / (60 + 200 * h.s);
+    if (x <= 0.02) return null;
+    since = dt + 0.24 * Math.log(x);
+  }
+  if (since <= 0) return null;
+  const size = (h.dH < 0 ? 7 + 17 * h.s : -(4 + 9 * h.s)) * Math.exp(-Math.max(0, d - h.r0) / 150);
+  return scale(v, (size * (1 - Math.exp(-since / 0.07)) * Math.exp(-since / 0.42) * smooth(clamp(((1 - t) * step.duration) / 0.35, 0, 1))) / d);
+}
+
+/*
+ * What moves fast leaves a wake, as anything seen by the eye does: the way an atom has come in the
+ * last third of a second, as wide as it was fast there, fading. An atom that changes hands is
+ * across in a frame or two; its wake is what shows where it came from. Slow motion leaves none.
+ */
+const WAKE = { life: 0.34, step: 0.02, slow: 210, fast: 900 };
+function wakes(step: StepAnim, t: number, atoms: Atom[], opacity: (id: string) => number): string[] {
+  const out: string[] = [];
+  const now = t * step.duration;
+  if (now <= 0) return out;
+  // Sampled at fixed moments of the step, so that the shape stays put while it fades.
+  const first = Math.max(0, Math.ceil((now - WAKE.life) / WAKE.step) * WAKE.step);
+  for (const a of atoms) {
+    const tr = step.tracks.get(a.id);
+    if (!tr || a.crowd) continue;
+    const pts: Vec[] = [];
+    const wide: number[] = [];
+    let peak = 0;
+    let was = trackAt(tr, first / step.duration);
+    for (let s = first + WAKE.step; ; s += WAKE.step) {
+      const at = Math.min(s, now);
+      const p = trackAt(tr, at / step.duration);
+      const len = dist(p, was);
+      // (The last stretch may be shorter than a whole one.)
+      const speed = len / Math.max(1e-3, Math.min(WAKE.step, at - (s - WAKE.step)));
+      const age = (now - at) / WAKE.life;
+      const v = clamp((speed - WAKE.slow) / (WAKE.fast - WAKE.slow), 0, 1) * (1 - age);
+      if (!pts.length) {
+        pts.push(was);
+        wide.push(0);
+      }
+      pts.push(p);
+      wide.push(v);
+      peak = Math.max(peak, v);
+      was = p;
+      if (s >= now) break;
+    }
+    if (peak < 0.04) continue;
+    const r = element(a.el).r;
+    // From its narrow far end to the atom, each side one line.
+    const L: string[] = [];
+    const Rr: string[] = [];
+    let grown = 0;
+    let begun = false;
+    for (let i = 0; i < pts.length; i++) {
+      const u = norm(sub(pts[Math.min(i + 1, pts.length - 1)], pts[Math.max(0, i - 1)]));
+      grown = Math.max(grown * 0.985, wide[i]);
+      if (!begun && (wide[i + 1] ?? 0) <= 0.02 && wide[i] <= 0.02) continue;
+      const hw = begun ? r * 0.92 * Math.pow(clamp(grown / Math.max(peak, 1e-6), 0, 1), 0.6) : 0.6;
+      begun = true;
+      const n = scale(perp(u), hw);
+      L.push(`${f1(pts[i].x + n.x)},${f1(pts[i].y + n.y)}`);
+      Rr.push(`${f1(pts[i].x - n.x)},${f1(pts[i].y - n.y)}`);
+    }
+    if (L.length < 2) continue;
+    out.push(`<polygon class="wake" points="${[...L, ...Rr.reverse()].join(' ')}" opacity="${(0.75 * Math.pow(peak, 0.7) * opacity(a.id)).toFixed(2)}"/>`);
+  }
+  return out;
+}
+
+/** Shades of the atoms ('clear'): no hue, only light and dark, by kind of element. Hue is charge. */
+function shadeOf(el: string): string {
+  if (el === 'C') return '#cfd3da';
+  if (el === 'H') return '#ffffff';
+  if (METALS.has(el)) return '#dcdfe6';
+  if (el === 'O' || el === 'N' || el === 'F') return '#f8f8f5';
+  return '#ebecee';
+}
+
+/** An atom ('clear'): its shade, tinted as far as it is short of electrons (or has more of them). */
+function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean, q: number): string[] {
+  const tint = (100 * (crowd ? 0.45 : 0.7)) * (1 - Math.exp(-Math.max(0, Math.abs(q) - 0.03) / 0.38));
+  const fill = tint > 1 ? `color-mix(in srgb, var(--q-${q > 0 ? 'pos' : 'neg'}) ${tint.toFixed(0)}%, ${shadeOf(a.el)})` : shadeOf(a.el);
+  const e = element(a.el);
+  const at = `cx="${f1(p.x)}" cy="${f1(p.y)}" r="${e.r}"`;
+  const size = a.el.length > 1 ? e.r * 0.92 : e.r * 1.08;
+  const sym = (o: number) => `<text class="sym" x="${f1(p.x)}" y="${f1(p.y)}" dy="0.36em" font-size="${f1(size)}" opacity="${o.toFixed(2)}">${a.el}</text>`;
+  if (crowd) {
+    // Where nothing reacts, the solvent is itself what the scene is about: it is drawn as molecules, not as a backdrop.
+    const o = op * (subject ? 1 : 0.55);
+    return subject ? [`<circle class="atom crowd own" ${at} style="fill:${fill}" opacity="${o.toFixed(2)}"/>`, sym(0.7 * o)]
+      : [`<circle class="atom crowd" ${at} opacity="${o.toFixed(2)}"/>`];
+  }
+  return [
+    `<circle class="atom${METALS.has(a.el) ? ' metal' : ''}${a.lattice ? ' lat' : ''}" data-id="${a.id}" ${at} style="fill:${fill}" opacity="${op.toFixed(2)}"/>`,
+    sym(op),
+  ];
 }
 
 /** How many molecules of each kind there are, drawn as lines growing over the step. */
@@ -1942,6 +2411,23 @@ function textWidth(s: string, size: number): number {
   return w;
 }
 
+/**
+ * The stage's regions are drawn as rounded panels inside its bounds. A wide screen shows more
+ * than the bounds, so the same colours are laid underneath, far past the edges.
+ */
+function pastEdges(tl: Timeline): string {
+  const st = tl.stage;
+  const B = 4000;
+  const big = (cls: string, y0: number, y1: number) => `<rect class="${cls}" x="${-B}" y="${y0}" width="${st.width + 2 * B}" height="${y1 - y0}"/>`;
+  if (st.name === 'solution') return big('bg-water', -B, st.height + B);
+  if (st.name === 'gas') return big('bg-air', -B, st.height + B);
+  if (st.name !== 'interface') return '';
+  const S = st.regions.surface.y + st.regions.surface.h / 2;
+  const yl = S + Math.sin(8 / 37) * 3;
+  const yr = S + Math.sin(988 / 37) * 3;
+  return big('bg-air', -B, S) + big('bg-water', S, st.height + B) + `<path class="bg-surface" d="M${-B},${yl.toFixed(1)} L8,${yl.toFixed(1)} M988,${yr.toFixed(1)} L${st.width + B},${yr.toFixed(1)}"/>`;
+}
+
 function noteBox(text: string, fs: number): { w: number; h: number; size: number; lines: string[] } {
   // Its formulas set as printed (H3O+ → H₃O⁺), measured as they will be drawn.
   text = prettyText(text);
@@ -1996,6 +2482,7 @@ function placeNote(
 }
 
 function drawNote(target: Vec, text: string, bx: number, by: number, fs: number, alpha: number, edge = 0): string {
+  text = prettyText(text);
   const { w, h, size, lines } = noteBox(text, fs);
   const anchor = { x: clamp(target.x, bx, bx + w), y: clamp(target.y, by, by + h) };
   const tip = edge > 0 ? add(target, scale(norm(sub(anchor, target)), edge + 2)) : target;

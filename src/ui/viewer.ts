@@ -27,12 +27,12 @@ export interface Settings {
 }
 
 /**
- * How a scene is laid out and drawn. 'pairs' is the way decided on (docs/plan/depiction.md 2.9):
+ * How a scene is laid out and drawn. 'pairs' is the way decided on (docs/plan/depiction.md 2.10):
  * electron pairs as pouches, charge as light, and every change of bonds one event forced by the
  * law behind it. 'lines' is the old way (bonds as lines, curved arrows), kept for `?style=lines`.
  */
 export function compileOptions(style: Settings['style']): CompileOptions {
-  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true };
+  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true };
 }
 
 /** What the forward button does on the last step. */
@@ -190,7 +190,8 @@ export class Viewer {
     this.src = src;
     if (res.timeline) {
       this.tl = res.timeline;
-      this.view.setTimeline(res.timeline);
+      const open = this.settings.style !== 'lines';
+      this.view.setTimeline(res.timeline, { bleed: open, roam: open });
       Object.assign(this.settings.lens, res.timeline.initial.lens);
       this.player.load(res.timeline);
       this.root.classList.remove('is-empty');
@@ -268,7 +269,7 @@ export class Viewer {
     const s = this.settings;
     return s.style === 'lines'
       ? { style: 'lines' as const }
-      : { style: 'pairs' as const, look: 'force' as const, palette: s.palette, heat: s.heat !== false };
+      : { style: 'pairs' as const, look: 'clear' as const, palette: s.palette, heat: s.heat !== false };
   }
 
   private setEnabled(on: boolean): void {

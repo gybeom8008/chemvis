@@ -58,7 +58,7 @@ test('시연 never opens on an empty stage: with nothing named it plays the firs
 test('a new script is written on an empty canvas, its controls waiting', async ({ page }) => {
   await page.goto('./?still#/edit');
   await expect(page.locator('#main-viewer .viewer')).toHaveClass(/is-empty/);
-  await expect(page.locator('#main-viewer circle.atom')).toHaveCount(0);
+  await expect(page.locator('#main-viewer svg.stage circle.atom')).toHaveCount(0);
   const canvas = page.locator('#main-viewer svg.stage');
   await expect(canvas).toBeVisible();
   expect(await canvas.evaluate((el) => getComputedStyle(el).backgroundImage)).toContain('radial-gradient');
@@ -87,7 +87,7 @@ test('every tutorial chapter plays through without errors', async ({ page }) => 
     expect(st.n, id).toBeGreaterThan(0);
     for (let k = 0; k < st.n; k++) {
       for (const t of [0.3, 0.6, 1]) await c.tut.seek(k, t);
-      expect(await page.locator('#main-viewer circle.atom').count(), `${id} step ${k + 1}`).toBeGreaterThan(0);
+      expect(await page.locator('#main-viewer svg.stage circle.atom').count(), `${id} step ${k + 1}`).toBeGreaterThan(0);
     }
   }
   expect(errors).toEqual([]);
@@ -344,7 +344,7 @@ test('examples open in the workspace like ready-made documents and play through'
     const st = await c.main.state();
     for (let k = 0; k < st.n; k++) {
       await page.evaluate(([k]) => (window as unknown as { chemvis: Api }).chemvis.main.seek(k, 1), [k] as const);
-      expect(await page.locator('#main-viewer circle.atom').count(), `${id} step ${k + 1}`).toBeGreaterThan(0);
+      expect(await page.locator('#main-viewer svg.stage circle.atom').count(), `${id} step ${k + 1}`).toBeGreaterThan(0);
     }
   }
   expect(errors).toEqual([]);
@@ -449,23 +449,23 @@ test('electron pairs are the drawing; the heat of a reaction can be turned off a
   await expect(v.locator('svg.stage')).toHaveAttribute('data-look', 'glow');
   expect(await v.locator('line.pouch').count()).toBeGreaterThan(4);
   await expect(v.locator('svg.stage g.arrow')).toHaveCount(0);
-  // The heat comes at the moment the H crosses: find a moment where the ring is drawn.
-  const ringSeen = async () => {
+  // The heat comes at the moment the H crosses: find a moment where its wave is drawn.
+  const waveSeen = async () => {
     for (let i = 0; i <= 40; i++) {
       await c.tut.seekScene(2, i / 40);
-      if (await v.locator('g.heat circle.ring').count()) return true;
+      if (await v.locator('g.heat circle.wave').count()) return true;
     }
     return false;
   };
-  expect(await ringSeen()).toBe(true);
+  expect(await waveSeen()).toBe(true);
   await page.locator('#btn-view').click();
   const sw = page.locator('#view-pop [data-heat]');
   await expect(sw).toBeChecked();
   await sw.uncheck();
-  expect(await ringSeen()).toBe(false);
+  expect(await waveSeen()).toBe(false);
   // Kept for the next visit.
   await page.reload();
-  expect(await ringSeen()).toBe(false);
+  expect(await waveSeen()).toBe(false);
   await page.locator('#btn-view').click();
   await expect(page.locator('#view-pop [data-heat]')).not.toBeChecked();
 });
@@ -516,7 +516,7 @@ test('the legend: beside the stage while there is room, behind its button when t
   const pop = page.locator('#main-viewer .legend-pop');
   await expect(side).toBeVisible();
   await expect(btn).toBeHidden();
-  await expect(side).toContainText('전자가 모자란 곳(+)');
+  await expect(side).toContainText('전자가 모자란 이온(+)');
   await expect(side).toContainText('두 원자가 함께 가진 전자쌍(결합)');
   await expect(side).toContainText('열이 나올 때');
   // It narrows with the screen before it goes.
@@ -533,7 +533,7 @@ test('the legend: beside the stage while there is room, behind its button when t
   await page.setViewportSize({ width: 700, height: 720 });
   await expect(side).toBeHidden();
   await btn.click();
-  await expect(pop).toContainText('지금 움직이는 전자쌍');
+  await expect(pop).toContainText('지금 옮겨 가는 전자쌍');
   await expect(pop).toContainText('열이 나올 때');
 });
 

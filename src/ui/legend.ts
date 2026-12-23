@@ -8,7 +8,7 @@
 import { ELEMENTS } from '../chem/elements';
 import type { Timeline } from '../engine/timeline';
 import { formalCharge, type Lens, type World } from '../engine/world';
-import { PAIRS_LAW, pairsKeyRows, type Palette } from './pairs-key';
+import { PAIRS_LAW, PAIRS_LAW_COLD, pairsKeyRows, type Palette } from './pairs-key';
 
 interface Item {
   key: string;
@@ -263,7 +263,7 @@ export function legendHtml(tl: Timeline | null, lens: Lens): string {
 export function pairsLegendHtml(palette: Palette, heat: boolean): string {
   let html = '<p class="lg-title">범례</p><ul class="lg-list lg-pairs">';
   for (const [svg, text] of pairsKeyRows(palette, heat)) html += `<li>${svg}<span>${esc(text)}</span></li>`;
-  const law = heat ? PAIRS_LAW : '빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요.';
+  const law = heat ? PAIRS_LAW : PAIRS_LAW_COLD;
   return html + `</ul><p class="lg-law">${esc(law)}</p>`;
 }
 

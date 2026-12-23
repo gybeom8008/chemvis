@@ -6,7 +6,7 @@ import { element } from '../chem/elements';
 import { compile, type CompileResult } from '../engine/compile';
 import type { StepAnim, Timeline } from '../engine/timeline';
 import type { Atom, Lens, World } from '../engine/world';
-import { StageView, trackAt } from '../render/view';
+import { StageView, trackAt, type Look } from '../render/view';
 import { Player } from '../ui/player';
 import type { Vec } from '../util/math';
 
@@ -42,7 +42,7 @@ export class Stage {
   /** How electrons are drawn: as pairs in pouches, or the earlier way (lines and curved arrows). */
   style: 'lines' | 'pairs' = 'pairs';
   /** How atoms and charge look: element colours and badges, or plain atoms with charge as light. */
-  look: 'color' | 'glow' | 'cause' | 'tangible' | 'reach' | 'snap' | 'meet' | 'force' = 'color';
+  look: Look = 'color';
   /** Which colour means which charge (glow look). */
   palette: 'red-positive' | 'red-negative' = 'red-positive';
   /** Runs after each drawn frame. */
@@ -67,18 +67,19 @@ export class Stage {
     // The 'pairs' drawing gets the motion laid out for it (molecules come right up to each other),
     // and the 'tangible' look gets it laid out as bodies moved by forces.
     const pairs = this.style === 'pairs';
+    const forced = this.look === 'force' || this.look === 'clear';
     const res = compile(src, {
       tight: pairs,
       tangible: pairs && this.look !== 'color' && this.look !== 'glow' && this.look !== 'cause',
-      reach: !pairs ? false : this.look === 'meet' || this.look === 'force' ? 'firm' : this.look === 'snap' ? 'stiff' : this.look === 'reach',
-      encounter: pairs && (this.look === 'meet' || this.look === 'force'),
-      instant: pairs && this.look === 'force',
+      reach: !pairs ? false : this.look === 'meet' || forced ? 'firm' : this.look === 'snap' ? 'stiff' : this.look === 'reach',
+      encounter: pairs && (this.look === 'meet' || forced),
+      instant: pairs && forced,
+      clack: pairs && this.look === 'clear',
     });
     if (res.timeline) {
       this.src = src;
       this.tl = res.timeline;
-      this.view.setTimeline(res.timeline);
-      bleed(this.svg, res.timeline);
+      this.view.setTimeline(res.timeline, { bleed: true, roam: this.look === 'clear' });
       this.lens = { ...this.lens, ...res.timeline.initial.lens };
       this.player.load(res.timeline);
     }
@@ -157,26 +158,6 @@ export class Stage {
     }
     return best;
   }
-}
-
-/**
- * The stage's regions are drawn as rounded panels inside its bounds. A wide screen shows more
- * than the bounds, so the same colours are laid underneath, far past the edges.
- */
-function bleed(svg: SVGSVGElement, tl: Timeline): void {
-  const st = tl.stage;
-  const B = 4000;
-  const big = (cls: string, y0: number, y1: number) => `<rect class="${cls}" x="${-B}" y="${y0}" width="${st.width + 2 * B}" height="${y1 - y0}"/>`;
-  let html = '';
-  if (st.name === 'solution') html = big('bg-water', -B, st.height + B);
-  else if (st.name === 'gas') html = big('bg-air', -B, st.height + B);
-  else if (st.name === 'interface') {
-    const S = st.regions.surface.y + st.regions.surface.h / 2;
-    const yl = S + Math.sin(8 / 37) * 3;
-    const yr = S + Math.sin(988 / 37) * 3;
-    html = big('bg-air', -B, S) + big('bg-water', S, st.height + B) + `<path class="bg-surface" d="M${-B},${yl.toFixed(1)} L8,${yl.toFixed(1)} M988,${yr.toFixed(1)} L${st.width + B},${yr.toFixed(1)}"/>`;
-  }
-  if (html) svg.querySelector('.bg')!.insertAdjacentHTML('afterbegin', html);
 }
 
 /** `w.O` → the atom the script named so (atom ids are `owner.label`). */

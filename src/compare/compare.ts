@@ -5,6 +5,7 @@
 import '../render/stage.css';
 import './compare.css';
 import { CHAPTERS, sceneOf } from '../tutorial/chapters';
+import { EXAMPLES } from '../tutorial/examples';
 import { prettyText } from '../chem/format';
 import { icon } from '../ui/icons';
 import { Stage } from './stage';
@@ -64,7 +65,9 @@ step "전자 둘을 내준 만큼, 아연 원자 하나가 이온(Zn2+)이 되�
   leave m4 from m
 `;
 const chapter = (id: string) => sceneOf(CHAPTERS.find((c) => c.id === id)!.script);
+const example = (id: string) => EXAMPLES.find((x) => x.id === id)!.script;
 const SCENES: { id: string; name: string; src: string }[] = [
+  { id: 'lime', name: '석회 동굴', src: example('limestone') },
   { id: 'acid', name: '산: HCl과 물', src: ACID },
   { id: 'base', name: '염기: NH₃와 물', src: chapter('base-nh3') },
   { id: 'neutral', name: '중화', src: chapter('neutralization') },
@@ -103,7 +106,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>끌어당기는 힘: 가닥이 많을수록 세고, 반응하는 순간까지 당기다가 그 순간 새 전자쌍으로 모임</small>
+        <figcaption>검토할 방식 <small>가닥이 전자에서 +인 곳으로 이어지고, 반응하는 순간은 느리게 보임</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -127,17 +130,18 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (the pull drawn only while one comes to the other), or an older way.
+// Left: the state just before the change under review (everything of a reaction at once, at its own speed), or an older way.
 const setLeft = (v: string) => {
   const which = v === 'lines' || v === 'pairs' || v === 'noweight' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
   oldStage.look = which === 'prev' || which === 'noweight' ? 'clear' : 'color';
   oldStage.weight = which === 'prev';
-  oldStage.grip = false;
+  oldStage.grip = which === 'prev';
+  oldStage.follow = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. The pull lasts until the instant of the reaction, and more lines mean a stronger pull (docs/plan/depiction.md 2.12).
+// Right: under review. The pull starts at the electrons, its lines count the charge, and the instant is shown slowly (docs/plan/depiction.md 2.13).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 
@@ -238,6 +242,12 @@ document.addEventListener('keydown', (e) => {
   load,
   seek: (k: number, t: number) => both.forEach((s) => s.still(k, t)),
   steps: () => newStage.tl?.steps.length ?? 0,
+  // Moments of a step to look at: evenly spread, and close together where its time is shown slowly.
+  moments: (k: number) => {
+    const at = Array.from({ length: 51 }, (_, i) => i / 50);
+    for (const s of newStage.tl?.steps[k]?.slow ?? []) for (let i = 0; i <= 16; i++) at.push(s.from + ((s.to - s.from) * i) / 16);
+    return at.sort((p, q) => p - q);
+  },
   // Any script, not only the scenes on the buttons.
   script: (src: string) => both.forEach((s) => s.load(src)),
 };

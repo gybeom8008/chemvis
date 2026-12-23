@@ -36,7 +36,7 @@ import {
 import { Rng } from '../util/rng';
 import { flung, jostled, reader, wagged, weightOf, yielded, type Disc, type Knock } from './body';
 import type { ArrowAnim, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
-import { SNATCH, bubbleRise, hopProgress, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
+import { HOP_WAIT, NEXT_AT, SEEN, SNATCH, bubbleRise, chainOf, hopProgress, inTurn, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
   sameFormula,
   allComponents,
@@ -300,6 +300,17 @@ export interface CompileOptions {
    * draw each other from that instant, and snap together until they touch.
    */
   grip?: boolean;
+  /**
+   * With `weight`: a reaction the eye can follow, from its cause to its effect.
+   *  - The instant is shown in slow motion (StepAnim.slow), and in it the pairs go one after another in
+   *    the order in which they set each other off (StepAnim.chain): the pair that comes in pushes out the
+   *    one that has to go.
+   *  - An atom that is to go from one place in a molecule to another is first turned to face where it is
+   *    drawn, on the bond it hangs on; it does not fly across the molecule.
+   *  - What draws what is shown before anything moves by it, from the electrons to the place short of
+   *    them, in as many lines as the charges are large (pairs.ts, gripsOf).
+   */
+  follow?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -312,11 +323,24 @@ export function compile(src: string, opts: CompileOptions = {}): CompileResult {
     // molecules should have started nearer each other (or another way round), the next starts
     // them so, and that is repeated until nothing more is asked for (one change can call for another).
     const start: Nearer = new Map();
+    const inner: Inner[] = [];
+    const swaps: [string, string][] = [];
     for (let pass = 0; ; pass++) {
       const asked: Nearer = new Map();
-      const got = compileScene(src, opts, false, reference, { record: asked, apply: start });
-      const more = [...asked.values()].some((v) => Math.hypot(v.by.x, v.by.y) > 1 || Math.abs(v.turn) > 0.02);
-      if (!more || !got.timeline || pass === 3) return got;
+      const swapped: [string, string][] = [];
+      const got = compileScene(src, opts, false, reference, { record: asked, apply: start, inner, swaps, swapped });
+      let more = [...asked.values()].some((v) => Math.hypot(v.by.x, v.by.y) > 1 || Math.abs(v.turn) > 0.02);
+      if (got.timeline?.follow && pass < 2) {
+        // An atom that goes from one place in a molecule to another: which, and from which step on, is known from the first pass.
+        for (const s of got.timeline.steps) for (const h of s.handed ?? []) {
+          if (inner.some((x) => x.h === h.id && x.to === h.to) || !component(s.before, h.id).includes(h.to)) continue;
+          inner.push({ h: h.id, from: h.from, to: h.to, step: s.index });
+          more = true;
+        }
+        if (swapped.length) more = true;
+        swaps.push(...swapped);
+      }
+      if (!more || !got.timeline || pass === 4) return got;
       for (const [id, v] of asked) {
         const had = start.get(id) ?? { by: { x: 0, y: 0 }, turn: 0 };
         start.set(id, { by: add(had.by, v.by), turn: had.turn + v.turn });
@@ -327,7 +351,7 @@ export function compile(src: string, opts: CompileOptions = {}): CompileResult {
 }
 
 function compileScene(src: string, opts: CompileOptions, selectionPass: boolean, reference: Timeline | null = null,
-  near: { record?: Nearer; apply?: Nearer } = {}): CompileResult {
+  near: { record?: Nearer; apply?: Nearer; inner?: Inner[]; swaps?: [string, string][]; swapped?: [string, string][] } = {}): CompileResult {
   const ast = parse(src);
   const ctx = new Ctx();
   ctx.tight = !!opts.tight;
@@ -338,6 +362,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.clack = ctx.instant && !!opts.clack;
   ctx.weight = ctx.clack && !!opts.weight;
   ctx.grip = ctx.weight && opts.grip !== false;
+  ctx.follow = ctx.grip && !!opts.follow;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -381,6 +406,10 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
       Object.assign(at, add(add(c, rotate(sub(at, c), turn)), by));
     }
   }
+  ctx.inner = near.inner ?? [];
+  ctx.swapped = near.swapped ?? null;
+  for (const [x, y] of near.swaps ?? []) ctx.swapEqual(x, y);
+  ctx.faceInside();
   resolveOverlaps(ctx, new Set());
   arrangeHydrogenBonds(ctx);
   resolveOverlaps(ctx, new Set());
@@ -397,7 +426,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
 
   if (ctx.errors.length) return { timeline: null, errors: ctx.errors, warnings: ctx.warnings };
   return {
-    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings },
+    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}) },
     errors: [],
     warnings: ctx.warnings,
   };
@@ -408,6 +437,8 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
  * (CompileOptions.encounter): their first atom → moved by `by`, turned by `turn` about their centre.
  */
 type Nearer = Map<string, { by: Vec; turn: number }>;
+/** An atom (h) that in step `step` goes from one atom of a molecule to another atom of the same molecule (CompileOptions.follow). */
+type Inner = { h: string; from: string; to: string; step: number };
 
 /** How much a pose lies over other atoms (no further than `limit`), and the atoms it looks at. */
 type PosePenalty = ((pose: Map<string, Vec>, limit?: number) => number) & { ids: string[] };
@@ -532,6 +563,8 @@ class Ctx {
   weight = false;
   /** See CompileOptions.grip. */
   grip = false;
+  /** See CompileOptions.follow. */
+  follow = false;
   /** Where something that wanders is knocked on in this step (body.ts): the water nearest behind it does it. */
   knocks: Knock[] = [];
   /** The first moment in this step at which something that was drawn is where it was drawn to. */
@@ -1991,6 +2024,8 @@ class Ctx {
     const gap = snatch ? bondLength(M.el, T.el, 1) * (this.reach ? 1.5 : 1.7) : this.contact(M.el, T.el, element(T.el).r + element(M.el).r + (this.tight ? 15 : 58));
     const mn = neighbors(this.w, mover).map((n) => this.w.atoms.get(n.id)!);
     const pivot = { x: M.x, y: M.y };
+    const later = this.inner.find((x) => x.step > this.A.index && x.from === mover && !!getBond(this.w, x.h, mover) && component(this.w, target).includes(x.to));
+    let facing = later?.h;
     // Where the mover ends up when it comes in from `d`, and how far it turns: its unpaired
     // electron (radicals), else a lone pair, else its free side faces the target.
     const pose = (d: Vec): { goal: Vec; rot: number; want: number } => {
@@ -2002,6 +2037,21 @@ class Ctx {
         const pick = doms.filter((x) => x.single === M.rad > 0);
         const list = pick.length ? pick : doms;
         face = list.reduce((b, x) => (angDiff(x.angle, want) < angDiff(b, want) ? x.angle : b), list[0].angle);
+        // (Follow: once the two are one molecule, an H of the comer goes to an atom of the other. It comes in
+        // with that H on that atom's side.)
+        if (later) {
+          const own = this.equals(later.h, mover), X = this.w.atoms.get(later.to)!;
+          const goal = add(T, scale(d, gap));
+          let bestAt = Infinity;
+          for (const x of list) for (const h of own) {
+            const off = dist(add(goal, rotate(sub(this.w.atoms.get(h)!, pivot), signedAng(x.angle, want))), X);
+            if (off < bestAt - 1) {
+              bestAt = off;
+              face = x.angle;
+              facing = h;
+            }
+          }
+        }
       } else face = angleOf(sub(M, centroid(mn)));
       return { goal: add(T, scale(d, gap)), rot: signedAng(face, want), want };
     };
@@ -2078,6 +2128,7 @@ class Ctx {
       break;
     }
     const { goal, rot, want } = pose(dir);
+    if (later && facing && facing !== later.h && this.placed && this.equals(later.h, mover, this.placed).includes(facing)) this.swapped?.push([later.h, facing]);
     // A lone atom: just turn its electrons; the first unpaired electron (or first pair) faces the target.
     if (!mn.length) M.face = want;
     if (this.tight) {
@@ -2202,6 +2253,50 @@ class Ctx {
       }
     }
     return true;
+  }
+
+  /** See Inner. */
+  inner: Inner[] = [];
+  /** Pairs of equal atoms on one atom that should have started in each other's place. Filled as they are found. */
+  swapped: [string, string][] | null = null;
+
+  /** Two equal atoms on the same atom change places (nobody can tell the one from the other). */
+  swapEqual(x: string, y: string): void {
+    const [a, b] = [this.w.atoms.get(x), this.w.atoms.get(y)];
+    if (!a || !b) return;
+    const p = { x: a.x, y: a.y };
+    Object.assign(a, { x: b.x, y: b.y });
+    Object.assign(b, p);
+  }
+
+  /** The atoms on `root` that cannot be told from h (h itself among them). */
+  equals(h: string, root: string, w = this.w): string[] {
+    const el = w.atoms.get(h)?.el;
+    return neighbors(w, root).map((n) => n.id).filter((x) => w.atoms.get(x)!.el === el && neighbors(w, x).length === 1);
+  }
+
+  /**
+   * CompileOptions.follow. In a molecule that is there from the start, an H that is going to pass to
+   * another atom of the same molecule starts on that atom's side of the bond it hangs by. (Which side that
+   * is makes no difference to the molecule; on the other side the H would have to cross it.)
+   */
+  faceInside(): void {
+    for (const { h, from, to } of this.inner) {
+      if (!this.w.atoms.has(h) || !this.w.atoms.has(from) || !getBond(this.w, h, from) || !component(this.w, h).includes(to)) continue;
+      const D = this.w.atoms.get(from)!, X = this.w.atoms.get(to)!;
+      const own = this.equals(h, from);
+      const rest = neighbors(this.w, from).map((n) => n.id).filter((x) => !own.includes(x));
+      if (rest.length !== 1) continue;
+      const u = norm(sub(this.w.atoms.get(rest[0])!, D));
+      const flip = (p: Vec): Vec => {
+        const v = sub(p, D);
+        return sub(add(D, scale(u, 2 * (v.x * u.x + v.y * u.y))), v);
+      };
+      const near = (at: (p: Vec) => Vec) => Math.min(...own.map((x) => dist(at(this.w.atoms.get(x)!), X)));
+      if (near(flip) < near((p) => p) - 4) for (const x of own) Object.assign(this.w.atoms.get(x)!, flip(this.w.atoms.get(x)!));
+      const best = own.reduce((m, x) => (dist(this.w.atoms.get(x)!, X) < dist(this.w.atoms.get(m)!, X) - 1 ? x : m), h);
+      if (best !== h) this.swapEqual(best, h);
+    }
   }
 
   /** Where the header left each atom (CompileOptions.encounter: to tell what has not moved since). */
@@ -2415,7 +2510,23 @@ class Ctx {
     this.gather(ids, shapeM, cM1, law, wM);
     // (A lone atom is not turned: its electrons face the other.)
     if (comp.length === 1) this.w.atoms.get(mover)!.face = want + theta;
+    if (this.follow) {
+      const single = this.w.atoms.get(mover)!.rad > 0 && this.w.atoms.get(target)!.rad > 0;
+      if (other.length === 1) this.turnElectrons(target, want + theta + Math.PI, single);
+      if (comp.length === 1 && single) this.turnElectrons(mover, want + theta, single);
+    }
     return true;
+  }
+
+  /** The electrons of a lone atom turn until those that are nearest to it (its `single` one, if that is what will find a partner there) face the direction `to`. */
+  turnElectrons(id: string, to: number, single = false): void {
+    const at = this.w.atoms.get(id)!;
+    const all = domainsInWorld(this.w, id);
+    const lone = single ? all.filter((d) => d.single) : [];
+    const doms = lone.length ? lone : all;
+    if (!doms.length) return;
+    const near = doms.reduce((b, d) => (angDiff(d.angle, to) < angDiff(b.angle, to) ? d : b), doms[0]);
+    at.face = (at.face ?? -Math.PI / 4) + signedAng(near.angle, to);
   }
 
   /**
@@ -4576,7 +4687,7 @@ class Ctx {
   // ------------------------------------------------------------ ops: condensation / hydrolysis
 
   /** Molecules that should slide apart a little more at the end of the step (e.g. released water). */
-  drift: { ids: string[]; from: Vec }[] = [];
+  drift: { ids: string[]; from: Vec; plain?: boolean }[] = [];
   /** 완성될 물에서 원래 붙어 있던 H가 돌아갈 자리다. */
   waterTurns: { oxygen: string; hydrogen: string; angle: number }[] = [];
   /** Groups of atoms that were moved as one body in this step, and how far each was turned. */
@@ -5315,6 +5426,39 @@ class Ctx {
     return Math.max(plain, bondLength(a, b, 1) * 1.4);
   }
 
+  /**
+   * CompileOptions.follow. Pairs keep as far from each other as they can. An atom with two others in line
+   * with it (the C of CO2) that gets a third is no longer in line: what was there is pushed back by the
+   * new pair, until the three are evenly spread. When the third goes, the two are in line again.
+   */
+  openUp(before: World): void {
+    for (const id of new Set(this.touched)) {
+      const Z = this.w.atoms.get(id);
+      if (!Z || !before.atoms.has(id) || METALS.has(Z.el) || Z.lp + Z.rad > 0) continue;
+      const was = neighbors(before, id).map((n) => n.id), now = neighbors(this.w, id).map((n) => n.id);
+      const kept = now.filter((x) => was.includes(x));
+      if (kept.length !== 2) continue;
+      const [p, q] = kept;
+      const at = (x: string) => angleOf(sub(this.w.atoms.get(x)!, Z));
+      const apart = signedAng(at(p), at(q));
+      let by: number;
+      if (was.length === 2 && now.length === 3 && Math.abs(apart) > (150 * Math.PI) / 180) {
+        const inner = Math.abs(signedAng(at(p), at(now.find((x) => !was.includes(x))!)));
+        const third = at(now.find((x) => !was.includes(x))!);
+        if (Math.min(inner, Math.abs(signedAng(at(q), third))) < Math.PI / 4) continue;
+        by = (Math.PI / 6) * -Math.sign(signedAng(at(p), third));
+      } else if (was.length === 3 && now.length === 2 && kept.reduce((sum, x) => sum + getBond(this.w, id, x)!.order, 0) >= 4 && Math.abs(apart) < (170 * Math.PI) / 180) {
+        by = -Math.sign(apart) * (Math.PI - Math.abs(apart)) / 2;
+      } else continue;
+      for (const [root, turn] of [[p, by], [q, -by]] as const) {
+        const side = [root];
+        for (const x of side) for (const n of neighbors(this.w, x)) if (n.id !== id && !side.includes(n.id) && !!getBond(before, x, n.id)) side.push(n.id);
+        if (side.includes(root === p ? q : p) || side.some((x) => !before.atoms.has(x))) break;
+        for (const x of side) Object.assign(this.w.atoms.get(x)!, add(Z, rotate(sub(this.w.atoms.get(x)!, Z), turn)));
+      }
+    }
+  }
+
   tightLayout(before: World): void {
     // One event: a bond whose order has changed has the length of its new order (a double bond is
     // shorter than a single one), so that the two atoms spring to it in the instant. The lighter side moves more.
@@ -5340,6 +5484,7 @@ class Ctx {
       for (const id of sp) shift(this.w.atoms.get(id)!, scale(u, -by * sq.length / (sp.length + sq.length)));
       for (const id of sq) shift(this.w.atoms.get(id)!, scale(u, by * sp.length / (sp.length + sq.length)));
     }
+    if (this.follow) this.openUp(before);
     const retained = cloneWorld(this.w);
     for (const key of retained.bonds.keys()) if (!before.bonds.has(key)) retained.bonds.delete(key);
     const groups = allComponents(retained);
@@ -5366,7 +5511,8 @@ class Ctx {
       if (!g.some((id) => this.touched.has(id)) || g.some((id) => this.drift.some((d) => d.ids.includes(id)))) continue;
       if (g.some((id) => neighbors(this.w, id).some((n) => !g.includes(n.id)))) continue;
       const broken = [...before.bonds.values()].find((b) => g.includes(b.a) !== g.includes(b.b) && !this.w.bonds.has(bondKey(b.a, b.b)));
-      if (!broken || g.length > 2) continue;
+      // (Follow: a water or an ammonia that has come off is thrown off as well, like a single atom.)
+      if (!broken || (g.length > 2 && !(this.follow && heavy(g) === 1 && g.length <= 4))) continue;
       const inside = g.includes(broken.a) ? broken.a : broken.b;
       const outside = inside === broken.a ? broken.b : broken.a;
       // (After a snatch the two are already further apart by the gap the atom crossed.)
@@ -5374,7 +5520,9 @@ class Ctx {
       const delta = scale(norm(sub(pre.get(inside)!, pre.get(outside)!)), snatched ? 38 : 60);
       for (const id of g) shift(this.w.atoms.get(id)!, delta);
     }
+    if (this.follow && this.instant) this.partTwo(before);
     for (const d of this.drift) {
+      if (d.plain) continue;
       const oxygen = d.ids.find((id) => this.w.atoms.get(id)!.el === 'O');
       if (!oxygen) continue;
       const original = neighbors(before, oxygen).find((n) => d.ids.includes(n.id));
@@ -5392,6 +5540,39 @@ class Ctx {
       const targetAngle = this.instant && room(angle + bend) > room(angle - bend) ? angle + bend : angle - bend;
       this.waterTurns.push({ oxygen, hydrogen: H.id, angle: signedAng(angleOf(sub(H, O)), targetAngle) });
       Object.assign(H, add(O, fromAngle(targetAngle, dist(H, O))));
+    }
+  }
+
+  /**
+   * A bond that has broken between what are now two molecules (a hydrolysis): the lighter of them is
+   * thrown off, like anything a reaction lets go. Left where they were they would look bonded still.
+   * It goes straight out from the break, or as near to that as there is room.
+   */
+  partTwo(before: World): void {
+    for (const [k, b] of before.bonds) {
+      if (this.w.bonds.has(k) || !this.w.atoms.has(b.a) || !this.w.atoms.has(b.b)) continue;
+      const [p, q] = [component(this.w, b.a), component(this.w, b.b)];
+      const at = (id: string) => this.w.atoms.get(id)!;
+      const gap = (x: Vec & { el: string }, y: Vec & { el: string }) => dist(x, y) - element(x.el).r - element(y.el).r;
+      if (p.includes(b.b) || at(b.a).crowd || at(b.b).crowd || gap(at(b.a), at(b.b)) > 24) continue;
+      if ([...p, ...q].some((id) => at(id).lattice || this.drift.some((d) => d.ids.includes(id)))) continue;
+      const weight = (ids: string[]) => ids.reduce((sum, id) => sum + (at(id).el === 'H' ? 0.15 : 1), 0);
+      const [ids, own, other] = weight(p) < weight(q) ? [p, b.a, b.b] : [q, b.b, b.a];
+      const out = angleOf(sub(at(own), at(other)));
+      const rest = [...this.w.atoms.values()].filter((x) => !x.crowd && !x.gone && !ids.includes(x.id));
+      let best = { cost: Infinity, ang: out };
+      for (let i = 0; i < 25; i++) {
+        const ang = out + (((i % 2 ? 1 : -1) * Math.ceil(i / 2)) * Math.PI) / 18;
+        const by = fromAngle(ang, 60);
+        let cost = 12 * Math.abs(ang - out);
+        for (const id of ids) {
+          const to = add(at(id), by);
+          for (const x of rest) cost += Math.max(0, 14 - gap({ ...to, el: at(id).el }, x)) * 3;
+          cost += Math.max(0, 30 - Math.min(to.x, this.stage.width - to.x, to.y, this.stage.height - to.y));
+        }
+        if (cost < best.cost - 1e-6) best = { cost, ang };
+      }
+      this.drift.push({ ids, from: sub(centerOf(this.w, ids), fromAngle(best.ang, 10)), plain: true });
     }
   }
 
@@ -5415,6 +5596,10 @@ class Ctx {
       || A.arrows.some((ar) => ar.kind === 'single' && ar.src && ar.dst && (ar.src.kind === 'bond' || ar.dst.kind === 'bond'));
     const event = this.instant && !!A.phase && pairs;
     if (this.instant && A.phase) A.instant = this.reach || 'firm';
+    const chained = this.follow && event ? [...A.arrows.flatMap((ar) => (ar.src && ar.dst ? [{ src: ar.src, dst: ar.dst }] : [])), ...(A.shifts ?? [])] : [];
+    const row = chainOf(chained, (id) => this.w.atoms.get(id)?.el === 'H');
+    const lastInRow = Math.max(0, ...row);
+    if (lastInRow > 0) A.chain = row;
     if ((this.reach && A.phase && handed.size && !A.shifts?.length && !this.drift.length) || (event && A.phase)) {
       const was = A.phase.b1 - A.phase.b0;
       const now = Math.min(was, 0.27);
@@ -5440,11 +5625,15 @@ class Ctx {
         if (body.every((x) => dist(start.get(x)!, this.w.atoms.get(x)!) < 30 && !(prefix.get(x) && prefix.get(x)!.at(-1)!.t > A.phase!.b0 + 1e-6))) body.forEach((x) => clack.add(x));
       }
     }
+    // The moments of the change window (0..1) at which a path is laid down; most of them in the instant, which is shown slowly.
+    const K = this.reachBy;
+    const evenly = (a: number, b: number, n: number) => Array.from({ length: n }, (_, i) => a + ((b - a) * i) / n);
+    const moments = this.follow ? [...evenly(0, K.snap, 120), ...evenly(K.snap, K.hit, 160), ...evenly(K.hit, 1, 160), 1] : [...evenly(0, 1, 400), 1];
     const clackTrack = (id: string, at: (f: number, t: number) => Vec, end: Vec): void => {
       const { b0, b1 } = A.phase!;
       const old = prefix.get(id);
       const tr: Keyframe[] = old ? old.filter((k) => k.t < b0) : [{ t: 0, x: before.atoms.get(id)!.x, y: before.atoms.get(id)!.y }];
-      for (let i = 0; i <= 400; i++) tr.push({ t: b0 + (b1 - b0) * i / 400, ...at(reachAt(i / 400, this.reachBy), b0 + (b1 - b0) * i / 400) });
+      for (const f of moments) tr.push({ t: b0 + (b1 - b0) * f, ...at(reachAt(f, K), b0 + (b1 - b0) * f) });
       if (b1 < 1) tr.push({ t: 1, ...end });
       A.tracks.set(id, tr);
     };
@@ -5542,10 +5731,12 @@ class Ctx {
         // Round to its place with the rest of the molecule once that begins to settle (from c0,
         // which may be before the pairs' window is over).
         const round = (t: number) => swing * pushed(clamp((t - c0) / Math.max(1e-9, c1 - c0), 0, 1));
+        // (It comes across with the pair that takes it.)
+        const turn = Math.max(0, ...chained.map((m, i) => (m.dst.kind === 'bond' && (m.dst.a === id || m.dst.b === id) && m.src.a !== id && m.src.b !== id ? row[i] : 0)));
         // Finely sampled: the crossing may take a hundredth of the step.
-        for (let i = 0; i <= 400; i++) {
-          const t = b0 + (b1 - b0) * i / 400;
-          tr.push({ t, ...add(partnerAt(t), rotate(lerpV(o0, land, this.reach ? reachAt(i / 400, by) : snatchAt(i / 400)), round(t))) });
+        for (const f of moments) {
+          const t = b0 + (b1 - b0) * f;
+          tr.push({ t, ...add(partnerAt(t), rotate(lerpV(o0, land, this.reach ? reachAt(inTurn(f, by, turn, lastInRow), by) : snatchAt(f)), round(t))) });
         }
         for (let i = 1; i <= 60; i++) {
           const t = b1 + (Math.max(c1, b1) - b1) * i / 60;
@@ -5593,10 +5784,11 @@ class Ctx {
       // (One event: the water has its shape in the instant it is made.)
       const [w0, w1] = event ? [A.phase!.b0, Math.min(1, Math.max(A.phase!.b1, c1) + 0.1)] : [c0, c1];
       const n = event ? 400 : 80;
-      for (let i = 0; i <= n; i++) {
-        const t = w0 + (w1 - w0) * i / n;
+      const at = Array.from({ length: n + 1 }, (_, i) => w0 + (w1 - w0) * i / n);
+      if (this.follow && event) at.push(...moments.filter((f) => f > K.snap && f < K.hit).map((f) => A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * f));
+      for (const t of at.sort((p, q) => p - q)) {
         const center = A.tracks.has(oxygen) ? trackPos(A.tracks.get(oxygen)!, t) : this.w.atoms.get(oxygen)!;
-        tr.push({ t, ...add(center, rotate(off, angle * (event ? swung(t) : gentle(i / n)))) });
+        tr.push({ t, ...add(center, rotate(off, angle * (event ? swung(t) : gentle((t - w0) / (w1 - w0))))) });
       }
       if (event) swinging.set(hydrogen, { oxygen, off, angle });
       A.tracks.set(hydrogen, tr);
@@ -5667,6 +5859,17 @@ class Ctx {
     }
     if (this.tangible && A.phase && A.strike === undefined) A.strike = A.phase.b0 + (A.phase.b1 - A.phase.b0) * (A.arrows.some((ar) => ar.kind !== 'pair') ? 1 : 0.62);
     if (this.tangible) this.heat(before);
+    if (this.follow && A.phase) {
+      const { b0, b1 } = A.phase;
+      if (A.strikes?.length) {
+        // (A leap: what is left of the electron's turn once it has waited, timeline.ts, hopFlight.)
+        const per = new Map<string, number>();
+        for (const ar of A.arrows) if (ar.kind === 'single' && ar.src && ar.dst && ar.src.kind !== 'bond' && ar.dst.kind === 'atom') per.set(ar.src.a, (per.get(ar.src.a) ?? 0) + 1);
+        const turnOf = ((b1 - b0) * 0.8) / Math.max(1, ...per.values());
+        const at = A.strikes.filter((s, i, all) => i === 0 || s - all[i - 1] > 1e-6);
+        A.slow = at.map((to) => ({ from: to - turnOf * (1 - HOP_WAIT), to, seconds: SEEN }));
+      } else if (event) A.slow = [{ from: b0 + (b1 - b0) * this.reachBy.snap, to: b0 + (b1 - b0) * this.reachBy.hit, seconds: SEEN * (1 + lastInRow * NEXT_AT) }];
+    }
     if (this.weight) {
       // The more heat the reaction gives off, the harder everything is knocked.
       const force = A.heat === undefined ? 1 : A.heat < 0 ? 1 + 0.5 * Math.tanh(-A.heat / 80) : 0.85;

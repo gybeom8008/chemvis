@@ -190,6 +190,81 @@ export function reachPairs(f: number, k: Reach = REACH): { take: number; let: nu
   };
 }
 
+/**
+ * One pair pushes on the next (CompileOptions.follow). A reaction is one event, but not everything in
+ * it is a cause: the pair that comes in crowds the pair that has to go, and an atom that has just got a
+ * pair is what draws the next atom. Each pair's place in that row: 0 for what starts it, and one more
+ * than the pair that sets it off for every other. Pairs that nothing in the step sets off all start.
+ */
+export function chainOf(moves: { src: ElectronEnd; dst: ElectronEnd }[], isH: (id: string) => boolean): number[] {
+  const has = (e: ElectronEnd, id: string | undefined) => !!id && (e.a === id || e.b === id);
+  const same = (p: ElectronEnd, q: ElectronEnd) => p.kind === 'bond' && q.kind === 'bond' && has(p, q.a) && has(p, q.b);
+  /** The atom a move newly brings electrons to. */
+  const reached = (m: { src: ElectronEnd; dst: ElectronEnd }): string | undefined =>
+    m.dst.kind !== 'bond' ? m.dst.a : [m.dst.a, m.dst.b!].find((x) => !has(m.src, x));
+  const setsOff = (p: { src: ElectronEnd; dst: ElectronEnd }, q: { src: ElectronEnd; dst: ElectronEnd }): boolean => {
+    const at = reached(p);
+    if (p === q || !at || same(p.dst, q.dst)) return false;
+    return q.src.kind === 'bond' ? p.dst.kind === 'bond' && has(q.src, at) && !has(q.dst, at) : p.dst.kind === 'atom' && q.src.a === at;
+  };
+  const rank = moves.map(() => -1);
+  let first = moves.map((_, i) => i).filter((i) => !moves.some((p) => setsOff(p, moves[i])));
+  if (!first.length) {
+    // They set each other off in a ring: it starts with the free pair that goes for an atom other than H, if there is one.
+    first = moves.map((_, i) => i).filter((i) => moves[i].src.kind !== 'bond' && moves[i].dst.kind === 'bond' && !isH(reached(moves[i])!));
+    if (first.length !== 1) return moves.map(() => 0);
+  }
+  for (const i of first) rank[i] = 0;
+  for (let row = first, r = 1; row.length; r++) {
+    row = moves.map((_, i) => i).filter((i) => rank[i] < 0 && row.some((j) => setsOff(moves[j], moves[i])));
+    for (const i of row) rank[i] = r;
+  }
+  return rank.map((r) => Math.max(0, r));
+}
+
+/** How far into the crossing of one pair the next one is set off (CompileOptions.follow). */
+export const NEXT_AT = 0.45;
+
+/**
+ * The clock of the pair with place `rank` in a row that ends with place `last`: outside the instant
+ * (snap to hit) it is the clock of the event; inside it the pairs go one after another, each while the
+ * one before is still on its way.
+ */
+export function inTurn(f: number, k: Reach, rank: number, last: number): number {
+  if (last <= 0 || f <= k.snap || f >= k.hit) return f;
+  const y = (f - k.snap) / (k.hit - k.snap);
+  return k.snap + (k.hit - k.snap) * clamp(y * (1 + last * NEXT_AT) - rank * NEXT_AT, 0, 1);
+}
+
+/** How long (s) the crossing of one pair is shown to take, and how much a leap of a single electron. */
+export const SEEN = 0.42;
+/** The part of a step over which its time slows down before an instant, and picks up again after it. */
+const EASE_IN = 0.012, EASE_OUT = 0.003;
+
+/**
+ * How fast the time of a step runs at its moment t, in steps per second. A reaction is over in an
+ * instant, too fast for an eye: there the time itself runs slower (StepAnim.slow), for everything on the
+ * stage alike, as in a film. What happens is the same, and in the same order.
+ */
+export function rateAt(step: Pick<StepAnim, 'duration' | 'slow'>, t: number): number {
+  const plain = 1 / step.duration;
+  let rate = plain;
+  for (const s of step.slow ?? []) {
+    const slow = Math.min(plain, (s.to - s.from) / s.seconds);
+    const w = t < s.from ? smooth(clamp(1 - (s.from - t) / EASE_IN, 0, 1)) : t <= s.to ? 1 : smooth(clamp(1 - (t - s.to) / EASE_OUT, 0, 1));
+    rate = Math.min(rate, plain * Math.pow(slow / plain, w));
+  }
+  return rate;
+}
+
+/** The moment of a step `dt` seconds after its moment t. */
+export function passed(step: Pick<StepAnim, 'duration' | 'slow'>, t: number, dt: number): number {
+  if (!step.slow?.length) return t + dt / step.duration;
+  const n = 24;
+  for (let i = 0; i < n && t < 1; i++) t += (rateAt(step, t) * dt) / n;
+  return t;
+}
+
 /** Where moving electrons start or end, when that is on atoms (lone pair, unpaired electron, bond, atom). */
 export interface ElectronEnd {
   kind: 'lp' | 'e' | 'atom' | 'bond';
@@ -310,6 +385,13 @@ export interface StepAnim {
   instant?: ReachKind;
   /** When the step has several such instants (single electrons that leap one after another): each of them. */
   strikes?: number[];
+  /**
+   * CompileOptions.follow. The place of each pair in the row in which they set each other off (chainOf):
+   * first the electron moves of `arrows` that start and end on atoms, then `shifts`.
+   */
+  chain?: number[];
+  /** CompileOptions.follow. The parts of the step that are shown in slow motion, and how long (s) each is seen to take. */
+  slow?: { from: number; to: number; seconds: number }[];
   /** Heat given off (negative) or taken in (positive) at `strike`, in kJ per mole of this reaction. */
   heat?: number;
 }
@@ -331,4 +413,6 @@ export interface Timeline {
   initial: World;
   steps: StepAnim[];
   warnings: Diag[];
+  /** Compiled with CompileOptions.follow: drawn by the same rules. */
+  follow?: boolean;
 }

@@ -47,6 +47,10 @@ export class Stage {
   weight = true;
   /** The pull is drawn up to the instant of the reaction, with as many lines as it is strong (DrawOptions.grip). */
   grip = true;
+  /** The reaction can be followed by eye (CompileOptions.follow). Off: as it was before that. */
+  follow = true;
+  /** How far (s) the time of the scene has fallen behind the clock on the wall. */
+  private lag = 0;
   /** Which colour means which charge (glow look). */
   palette: 'red-positive' | 'red-negative' = 'red-positive';
   /** Runs after each drawn frame. */
@@ -81,6 +85,7 @@ export class Stage {
       clack: pairs && this.look === 'clear',
       weight: pairs && this.look === 'clear' && this.weight,
       grip: this.grip,
+      follow: pairs && this.look === 'clear' && this.follow,
     });
     if (res.timeline) {
       this.src = src;
@@ -95,8 +100,10 @@ export class Stage {
   tick(dt: number, clock: number): void {
     this.player.speed = this.speed;
     this.player.tick(dt);
+    // (Where the time of the scene runs slowly, so does the stirring of the molecules.)
+    this.lag += dt * (1 - this.player.pace);
     if (!this.tl) return;
-    this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: this.motion ? clock : 0, motion: this.motion, dt: this.motion ? dt : 0, style: this.style, look: this.look, palette: this.palette, grip: this.grip });
+    this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: this.motion ? clock - this.lag : 0, motion: this.motion, dt: this.motion ? dt * this.player.pace : 0, style: this.style, look: this.look, palette: this.palette, grip: this.grip });
     this.onFrame?.();
   }
 

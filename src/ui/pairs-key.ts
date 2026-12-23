@@ -43,9 +43,10 @@ const DOUBLE = (p: Palette) => mark(p, 66, () => strand(16, 50, 12.6) + strand(1
 const HOT = (p: Palette) => mark(p, 50, () => pair(20, 35, 20, 13, true, 34) + atom(16, 20, 12, 'O', 0));
 const FORCE = (p: Palette) =>
   mark(p, 66, (id) =>
-    `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="16" y1="0" x2="50" y2="0"><stop offset="0" stop-color="var(--q-neg)"/><stop offset="1" stop-color="var(--q-pos)"/></linearGradient></defs>` +
-    [-9, 0, 9].map((o) => `<path class="pull line" style="stroke:url(#${id})" d="M18 ${20 + o * 0.35}C28 ${20 + o} 38 ${20 + o} 48 ${20 + o * 0.35}" stroke-width="1.7" opacity="0.8"/>`).join('') +
-    atom(12, 20, 9.5, 'O', -45) + atom(54, 20, 8.5, 'H', 45));
+    `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="25" y1="0" x2="50" y2="0"><stop offset="0" stop-color="var(--q-neg)"/><stop offset="1" stop-color="var(--q-pos)"/></linearGradient></defs>` +
+    pair(14, 25, 20, 11, false, 24.5) +
+    [-1, 1].map((o) => `<path class="pull line" style="stroke:url(#${id})" d="M26 ${20 + o * 3}C34 ${20 + o * 8} 41 ${20 + o * 7} 49 ${20 + o * 2.5}" stroke-width="1.7" opacity="0.85"/>`).join('') +
+    atom(11, 20, 9.5, 'O', -45) + atom(55, 20, 8.5, 'H', 45));
 /** Heat at the moment of a reaction: a white flash and a wave going out (given off), a pale blue one closing in (taken in). */
 const HEAT = (out: boolean, p: Palette) => {
   const tip = (x: number, d: number) => `<path class="lg-tip" d="M${x} 20 l${-4 * d} -3.5 v7 z"/>`;
@@ -64,13 +65,13 @@ export function pairsKeyRows(palette: Palette, heat = true): [string, string][] 
     [SHARED(palette), '두 원자가 함께 가진 전자쌍(결합)'],
     [DOUBLE(palette), '이중 결합(전자쌍 두 개)'],
     [HOT(palette), '지금 옮겨 가는 전자쌍'],
-    [FORCE(palette), '−와 +가 서로 끌어당기는 힘. 가닥이 많을수록 세요'],
+    [FORCE(palette), '전자(−)와 +가 서로 끌어당기는 힘. 전하가 클수록 가닥이 많아요'],
   ];
   if (heat) rows.push([HEAT(true, palette), '열이 나올 때: 하얗게 번쩍이고 물결이 퍼져요'], [HEAT(false, palette), '열을 흡수할 때: 푸른 물결이 모여들어요']);
   return rows;
 }
 
 /** The note under the rows. */
-export const PAIRS_LAW = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요. 번쩍임과 물결은 열이 클수록 뚜렷해요.';
+export const PAIRS_LAW = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요. 반응하는 순간은 아주 짧아서 느리게 보여 줘요. 번쩍임과 물결은 열이 클수록 뚜렷해요.';
 /** The same where the heat is not shown. */
-export const PAIRS_LAW_COLD = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요.';
+export const PAIRS_LAW_COLD = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요. 반응하는 순간은 아주 짧아서 느리게 보여 줘요.';

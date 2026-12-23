@@ -13,7 +13,7 @@
 const { chromium } = require('playwright');
 const args = process.argv.slice(2);
 const base = args[0] && args[0].startsWith('http') ? args.shift() : 'http://localhost:4173/concept/';
-const scenes = args.length ? args : ['acid', 'base', 'neutral', 'subst', 'add', 'cond', 'redox', 'coord', 'radical', 'solid', 'metal'];
+const scenes = args.length ? args : ['lime', 'acid', 'base', 'neutral', 'subst', 'add', 'cond', 'redox', 'coord', 'radical', 'solid', 'metal'];
 const LONG = +(process.env.LONG || 48);
 const side = process.env.SIDE || 'new';
 (async () => {
@@ -41,8 +41,7 @@ const side = process.env.SIDE || 'new';
         };
         const steps = window.cmp.steps ? window.cmp.steps() : 6;
         for (let k = 0; k < steps; k++) {
-          for (let i = 0; i <= 50; i++) {
-            const t = i / 50;
+          for (const t of window.cmp.moments(k)) {
             try {
               window.cmp.seek(k, t);
             } catch (e) {

@@ -1,4 +1,4 @@
-import type { Timeline } from '../engine/timeline';
+import { passed, type Timeline } from '../engine/timeline';
 
 /** Seconds to leave a caption on screen before "이어서 재생" moves on. */
 export function readingTime(text: string): number {
@@ -25,6 +25,8 @@ export class Player {
   /** Setting: after a step, go on to the next one by itself. */
   auto = false;
   speed = 1;
+  /** How fast the time of the scene ran in the last tick, as against plain (1). */
+  pace = 1;
   onChange: (() => void) | null = null;
   onStepEnter: ((k: number) => void) | null = null;
   /** Called by next() on the last step; return true if handled (the tutorial opens the next chapter). */
@@ -122,12 +124,18 @@ export class Player {
     this.emit();
   }
 
-  /** Advance by dt seconds of wall time. */
+  /**
+   * Advance by dt seconds of wall time. The time of the scene itself runs slower where something is
+   * over in an instant (StepAnim.slow); `pace` says how fast it runs as against plain.
+   */
   tick(dt: number): void {
     const step = this.tl?.steps[this.k];
     if (!step) return;
+    this.pace = 1;
     if (this.running) {
-      this.t += (dt * this.speed) / step.duration;
+      const was = this.t;
+      this.t = passed(step, this.t, dt * this.speed);
+      if (dt * this.speed > 0) this.pace = Math.min(1, ((this.t - was) * step.duration) / (dt * this.speed));
       if (this.t >= 1) {
         this.t = 1;
         this.running = false;

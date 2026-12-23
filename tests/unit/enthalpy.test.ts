@@ -22,8 +22,8 @@ const results = (script: string) => {
 // 화면 모듈을 import하지 않고 실제 SCENES 배열과 대본 상수를 읽는다. 새 장면을 빠뜨리면 실패한다.
 const literals = new Map([...compareSource.matchAll(/const\s+(\w+)\s*=\s*`(scene[\s\S]*?)`;/g)].map((m) => [m[1], m[2]]));
 const sceneArray = compareSource.match(/const SCENES[^=]*=\s*\[([\s\S]*?)\];/)![1];
-const compareScenes = [...sceneArray.matchAll(/\{\s*id:\s*'([^']+)'[^}]*?src:\s*(chapter\('([^']+)'\)|(\w+))\s*\}/g)]
-  .map((m) => ({ id: m[1], script: m[3] ? chapter(m[3]) : literals.get(m[4])! }));
+const compareScenes = [...sceneArray.matchAll(/\{\s*id:\s*'([^']+)'[^}]*?src:\s*(?:(chapter|example)\('([^']+)'\)|(\w+))\s*\}/g)]
+  .map((m) => ({ id: m[1], script: m[2] === 'chapter' ? chapter(m[3]) : m[2] === 'example' ? EXAMPLES.find((x) => x.id === m[3])!.script : literals.get(m[4])! }));
 const lessonSources = import.meta.glob<string>('../../docs/plan/lessons/*.md', { query: '?raw', import: 'default', eager: true });
 const lessons = Object.entries(lessonSources).flatMap(([path, source]) => {
   const name = path.split('/').at(-1)!;

@@ -17,6 +17,28 @@ const at = (k: number, t: number) => {
   return p;
 };
 
+describe('Player: slow motion', () => {
+  it('takes longer over a step whose instant is shown slowly, and says how fast time runs', () => {
+    const p = new Player();
+    const slow = { steps: [{ duration: 1, text: '', slow: [{ from: 0.5, to: 0.52, seconds: 0.4 }] }] } as unknown as Timeline;
+    p.load(slow);
+    p.replay();
+    let n = 0;
+    let least = 1;
+    while (p.running && n < 1000) {
+      p.tick(0.02);
+      least = Math.min(least, p.pace);
+      n++;
+    }
+    expect(n * 0.02).toBeGreaterThan(1.35);
+    expect(n * 0.02).toBeLessThan(1.7);
+    expect(least).toBeLessThan(0.1);
+    // (Nothing runs any more: time is plain again.)
+    p.tick(0.02);
+    expect(p.pace).toBe(1);
+  });
+});
+
 describe('Player: one job per control, no two alike', () => {
   it('a step plays once when you arrive at it, then holds on its last frame', () => {
     const p = at(0, 1);

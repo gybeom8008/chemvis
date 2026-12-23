@@ -494,6 +494,7 @@ svg[data-look='glow'] .charge {
 }
 .ionq {
   font-family: var(--sans);
+  stroke-linejoin: round;
   font-size: 19px;
   font-weight: 800;
   text-anchor: middle;
@@ -515,6 +516,19 @@ svg[data-look='glow'] .atom.metal:not(.crowd) {
 /* The small + and − beside two places that attract: the light says it already. */
 svg[data-look='glow'] .pq {
   display: none;
+}
+/* The two ends of a pull: a − at the electrons, a + at the place short of them. */
+svg[data-look='glow'] .pq.end {
+  stroke-linejoin: round;
+  display: inline;
+  stroke: #fff;
+  stroke-width: 4px;
+}
+svg[data-look='glow'] .pq.end.pos {
+  fill: color-mix(in srgb, var(--q-pos) 88%, #2b3140);
+}
+svg[data-look='glow'] .pq.end.neg {
+  fill: color-mix(in srgb, var(--q-neg) 88%, #2b3140);
 }
 svg[data-look='glow'] .solid.salt {
   fill: #ebe7da;

@@ -32,7 +32,7 @@ export interface Settings {
  * law behind it. 'lines' is the old way (bonds as lines, curved arrows), kept for `?style=lines`.
  */
 export function compileOptions(style: Settings['style']): CompileOptions {
-  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true };
+  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true };
 }
 
 /** What the forward button does on the last step. */
@@ -241,13 +241,18 @@ export class Viewer {
     this.onLoad?.(null);
   }
 
+  /** How far (s) the time of the scene has fallen behind the clock on the wall. */
+  private lag = 0;
+
   tick(dt: number, clock: number): void {
     this.player.speed = this.settings.speed;
     this.player.auto = this.settings.continuous;
     this.player.tick(dt);
+    // (Where the time of the scene runs slowly, so does the stirring of the molecules.)
+    this.lag += dt * (1 - this.player.pace);
     if (!this.tl) return;
     const m = this.settings.motion;
-    this.view.draw(this.player.k, this.player.t, { lens: this.settings.lens, clock: m ? clock : 0, motion: m, dt: m ? dt : 0, ...this.drawn() });
+    this.view.draw(this.player.k, this.player.t, { lens: this.settings.lens, clock: m ? clock - this.lag : 0, motion: m, dt: m ? dt * this.player.pace : 0, ...this.drawn() });
     this.paintSegs();
   }
 

@@ -9,6 +9,7 @@ import { CHAPTERS, PARTS, sceneOf, type Chapter } from './tutorial/chapters';
 import { EXAMPLES } from './tutorial/examples';
 import { icon } from './ui/icons';
 import { Viewer, type Settings } from './ui/viewer';
+import { passed } from './engine/timeline';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -599,6 +600,13 @@ declare global {
 }
 const api = {
   seek: (k: number, t: number) => main.seek(k, t),
+  /** The moment (0..1) of step k that is on the stage after `seconds` of watching it: its time does not run evenly (StepAnim.slow). */
+  seen: (k: number, seconds: number) => {
+    const step = main.tl?.steps[k];
+    let t = 0;
+    if (step) for (let s = seconds; s > 1e-9 && t < 1; s -= 1 / 120) t = passed(step, t, Math.min(s, 1 / 120));
+    return Math.min(1, t);
+  },
   state: () => ({ k: main.player.k, t: main.player.t, n: main.player.n, title: main.tl?.title ?? null, atEnd: main.player.atEnd }),
 };
 window.chemvis = {

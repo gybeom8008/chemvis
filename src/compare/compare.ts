@@ -73,6 +73,7 @@ const SCENES: { id: string; name: string; src: string }[] = [
   { id: 'cond', name: '축합·가수분해', src: chapter('condensation') },
   { id: 'redox', name: '산화·환원', src: chapter('redox') },
   { id: 'coord', name: '배위 결합', src: chapter('coordination') },
+  { id: 'ionic', name: '이온 결합', src: chapter('ionic') },
   { id: 'cell', name: '전지', src: chapter('cell') },
   { id: 'dissolve', name: '용해', src: chapter('dissolving') },
   { id: 'equil', name: '평형', src: chapter('equilibrium') },
@@ -95,13 +96,14 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="noweight">무게가 없던 움직임</option>
           <option value="pairs">전자쌍, 원소마다 색</option>
           <option value="lines">선과 굽은 화살표</option>
         </select></figcaption>
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>무게가 있는 움직임: 무거우면 덜 밀리고, 튕긴 것은 물에 걸려 멈추고, 둘레의 물은 밀려야 비켜섬</small>
+        <figcaption>검토할 방식 <small>끌어당기는 힘: 가닥이 많을수록 세고, 반응하는 순간까지 당기다가 그 순간 새 전자쌍으로 모임</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -125,16 +127,17 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (the same marks, without weight), or an older way.
+// Left: the state just before the change under review (the pull drawn only while one comes to the other), or an older way.
 const setLeft = (v: string) => {
-  const which = v === 'lines' || v === 'pairs' ? v : 'prev';
+  const which = v === 'lines' || v === 'pairs' || v === 'noweight' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
-  oldStage.look = which === 'prev' ? 'clear' : 'color';
-  oldStage.weight = false;
+  oldStage.look = which === 'prev' || which === 'noweight' ? 'clear' : 'color';
+  oldStage.weight = which === 'prev';
+  oldStage.grip = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. The same marks and laws, and things have weight (docs/plan/depiction.md 2.11).
+// Right: under review. The pull lasts until the instant of the reaction, and more lines mean a stronger pull (docs/plan/depiction.md 2.12).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

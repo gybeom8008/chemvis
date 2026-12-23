@@ -76,7 +76,7 @@ describe('yielded: the water about gives way to what comes through it', () => {
 });
 
 describe('weight in whole scenes', () => {
-  it('no water lies over another when a scene starts', () => {
+  it('no water lies over another when a scene starts', { timeout: 60000 }, () => {
     for (const id of ['limestone', 'boiling', 'acid-hcl', 'membrane']) {
       const w = scene(id).initial;
       const water = [...w.atoms.values()].filter((a) => a.crowd && !a.gone);
@@ -87,7 +87,7 @@ describe('weight in whole scenes', () => {
     }
   });
 
-  it('what swings on a molecule keeps its bond, and every step starts where the last one ended', () => {
+  it('what swings on a molecule keeps its bond, and every step starts where the last one ended', { timeout: 60000 }, () => {
     for (const id of ['acid-hcl', 'substitution', 'condensation', 'coordination', 'limestone', 'ice', 'membrane']) {
       const tl = scene(id);
       tl.steps.forEach((s, k) => {

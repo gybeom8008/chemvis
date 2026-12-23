@@ -62,6 +62,8 @@ export interface PairsInput {
    * lines of force rather than as one line.
    */
   clear?: boolean;
+  /** What draws what in this step, up to the moment they join (gripsOf). Without it, only what comes nearer in this step. */
+  grips?: Grip[];
 }
 
 const f1 = (n: number) => n.toFixed(1);
@@ -322,6 +324,98 @@ export function bystanders(tl: Timeline): Set<string> {
   for (const s of tl.steps) for (const [id, a] of s.after.atoms) all.set(id, a);
   for (const [id, a] of all) if (!active.has(id) && !a.crowd && !a.lattice) out.add(id);
   return out;
+}
+
+/** Two atoms that draw each other, as it stands when a step begins. */
+export interface Grip {
+  a: string;
+  b: string;
+  /** -1: a has the electrons to spare and b is short of them; +1: the other way round. */
+  sign: 1 | -1;
+  /** A small − or + is written beside it: it has a partial charge, which no ion's sign says. */
+  markA: boolean;
+  markB: boolean;
+  /** How hard they draw each other when they are all but touching (1: two ions of one charge each, or more). */
+  force: number;
+  /** They have drawn each other since an earlier step. */
+  held: boolean;
+  /** There only from the instant of this step on: the electrons that went over made the two opposite in charge. */
+  born?: boolean;
+  /** What ends it in this step: the event in which the two join, electrons that go over one by one, or becoming one solid. */
+  ends: 'event' | 'hop' | 'solid' | null;
+}
+
+/**
+ * What draws what, for every step of a scene. A pull does not belong to the step in which one comes to
+ * the other: it is there as long as the two charges face each other, the stronger the nearer they are,
+ * and it is over when the electrons it draws have gone over. So it lasts through the steps after an
+ * approach, up to the instant of the reaction; and two that react have it whether or not the
+ * script had one come to the other first.
+ */
+const gripCache = new WeakMap<Timeline, Grip[][]>();
+export function gripsOf(tl: Timeline): Grip[][] {
+  let all = gripCache.get(tl);
+  if (all) return all;
+  all = [];
+  let carried: { a: string; b: string }[] = [];
+  const en = (w: World, id: string) => ELECTRONEGATIVITY[w.atoms.get(id)?.el ?? ''] ?? 2.2;
+  for (const s of tl.steps) {
+    const w = s.before;
+    const adj = adjacency(w);
+    const lean = (x: Atom): { sign: number; mark: boolean; q: number } => {
+      const own = formalCharge(w, x);
+      const ion = Math.abs(component(w, x.id).reduce((sum, id) => sum + formalCharge(w, w.atoms.get(id)!), 0));
+      if (own) return { sign: Math.sign(own), mark: false, q: Math.max(1, ion) };
+      const near = adj.get(x.id) ?? [];
+      if (near.some((o) => en(w, o) - en(w, x.id) >= 0.4)) return { sign: 1, mark: true, q: ion || 0.4 };
+      if (x.lp > 0 || x.rad > 0) return { sign: -1, mark: x.lp > 0 && en(w, x.id) >= 2.5, q: ion || 0.4 };
+      // (The second pair of a double bond lies open to what is short of electrons.)
+      if (near.some((o) => (w.bonds.get(keyOf(o, x.id))?.order ?? 0) >= 2)) return { sign: -1, mark: false, q: 0.4 };
+      return { sign: 0, mark: false, q: 0 };
+    };
+    const inOne = [...w.crystals.values()].map((ids) => new Set(ids));
+    const moves = s.events.length ? [] : [...s.arrows.filter((ar) => ar.src && ar.dst).map((ar) => ({ src: ar.src!, dst: ar.dst! })), ...(s.shifts ?? [])];
+    const stirred = new Set<string>();
+    for (const m of moves) for (const e of [m.src, m.dst]) for (const id of [e.a, e.b]) if (id) stirred.add(id);
+    const now = new Map<string, Grip>();
+    const put = (a: string, b: string, held: boolean, hop = false) => {
+      const key = keyOf(a, b);
+      const [x, y] = [w.atoms.get(a), w.atoms.get(b)];
+      if (now.has(key) || !x || !y || x.gone || y.gone || (w.bonds.get(key)?.order ?? 0) > 0 || inOne.some((c) => c.has(a) && c.has(b))) return;
+      const [p, q] = [lean(x), lean(y)];
+      if (p.sign * q.sign !== -1) return;
+      now.set(key, {
+        a, b, sign: p.sign as 1 | -1, markA: p.mark, markB: q.mark, held,
+        force: Math.min(1.15, 0.55 + 0.3 * Math.sqrt(p.q * q.q)),
+        ends: hop ? 'hop' : stirred.has(a) || stirred.has(b) ? 'event' : [...s.after.crystals.values()].some((c) => c.includes(a) && c.includes(b)) ? 'solid' : null,
+      });
+    };
+    const hops = moves.filter((m) => m.src.kind !== 'bond' && m.dst.kind === 'atom' && m.dst.a !== m.src.a);
+    const isHop = (a: string, b: string) => hops.some((m) => keyOf(m.src.a, m.dst.a) === keyOf(a, b));
+    for (const p of carried) put(p.a, p.b, true, isHop(p.a, p.b));
+    for (const p of s.pulls ?? []) put(p.a, p.b, false, isHop(p.a, p.b));
+    for (const m of moves) if (m.dst.kind === 'bond') put(m.dst.a, m.dst.b!, false);
+    for (const m of hops) put(m.src.a, m.dst.a, false, true);
+    for (const m of hops) {
+      const [x, y] = [s.after.atoms.get(m.src.a), s.after.atoms.get(m.dst.a)];
+      const key = keyOf(m.src.a, m.dst.a);
+      if (!x || !y || now.has(key) || (s.after.bonds.get(key)?.order ?? 0) > 0) continue;
+      const [p, q] = [formalCharge(s.after, x), formalCharge(s.after, y)];
+      if (p <= 0 || q >= 0) continue;
+      now.set(key, { a: x.id, b: y.id, sign: 1, markA: false, markB: false, held: false, born: true, ends: null, force: Math.min(1.15, 0.55 + 0.3 * Math.sqrt(-p * q)) });
+    }
+    // One charge has only so much pull: several that are drawn to it at a time share it.
+    const claims = new Map<string, number>();
+    for (const g of now.values()) for (const id of [g.a, g.b]) claims.set(id, (claims.get(id) ?? 0) + 1);
+    for (const g of now.values()) g.force /= Math.sqrt(Math.max(claims.get(g.a)!, claims.get(g.b)!));
+    all.push([...now.values()]);
+    carried = [...now.values()].filter((g) => {
+      const [x, y] = [s.after.atoms.get(g.a), s.after.atoms.get(g.b)];
+      return !g.ends && !!x && !!y && !x.gone && !y.gone && dist(x, y) - element(x.el).r - element(y.el).r < 70;
+    });
+  }
+  gripCache.set(tl, all);
+  return all;
 }
 
 /**
@@ -921,7 +1015,68 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     }
     return out;
   };
+  /**
+   * How far the event of this step has gone (0: not yet, 1: over). For electrons that hop a → b one after
+   * another: how far the one has gone that leaves the two no longer opposite in charge.
+   */
+  let gone = win.during ? win.prog : win.post ? 1 : 0;
+  const hopped = new Map<string, number>();
+  /**
+   * The pull between two atoms as taut lines of force from the one to the other. How many there are is
+   * how strong it is: it grows with the two charges and as they come near. They are there until the
+   * instant in which the electrons go over, and in it they run together into the new pair.
+   */
+  const grips = (list: Grip[]) => {
+    if (!step) return;
+    for (const g of list) {
+      const [pa, pb] = [pos.get(g.a), pos.get(g.b)];
+      const [x, y] = [step.before.atoms.get(g.a), step.before.atoms.get(g.b)];
+      if (!pa || !pb || !x || !y) continue;
+      const done = g.ends === 'event' ? gone
+        : g.ends === 'hop' ? hopped.get(keyOf(g.a, g.b)) ?? gone
+        // (Two ions that have met are one solid, and are drawn as that.)
+        : g.ends === 'solid' && step.strike != null ? smooth(clamp(((inp.t - step.strike) * step.duration) / 0.06, 0, 1)) : 0;
+      const since = g.held ? 1 : g.born ? clamp(((inp.t - (step.strike ?? 1)) * step.duration) / 0.08, 0, 1) : clamp(inp.t / 0.15, 0, 1);
+      const op = since * Math.min(opacity(g.a), opacity(g.b)) * (1 - done);
+      if (op < 0.02) continue;
+      const [ra, rb] = [R(g.a), R(g.b)];
+      const gap = dist(pa, pb) - ra - rb;
+      const u = norm(sub(pb, pa));
+      const n = perp(u);
+      if (gap > 3) {
+        const strength = g.force * Math.min(1, Math.pow(24 / Math.max(gap, 12), 1.1));
+        const id = `${inp.uid ?? 'p'}-pull${pullCount++}`;
+        const bow = clamp(gap * 0.17, 2.6, 15);
+        const lines: string[] = [];
+        for (const k of [0, -1, 1, -2, 2, -3, 3]) {
+          // One comes up after another as the pull grows, from the middle outward.
+          const line = 0.8 * op * smooth(clamp((strength - [-0.02, 0.16, 0.44, 0.7][Math.abs(k)]) / 0.12, 0, 1));
+          if (line < 0.03) continue;
+          const side = k * (1 - done);
+          const end = (p: Vec, r: number, way: number) => {
+            const off = side * Math.min(4.1, r * 0.3);
+            return add(add(p, scale(u, way * Math.sqrt(r * r - off * off))), scale(n, off));
+          };
+          const [p, q] = [end(pa, ra, 1), end(pb, rb, -1)];
+          const out2 = scale(n, side * bow);
+          const [c1, c2] = [add(lerpV(p, q, 0.3), out2), add(lerpV(p, q, 0.7), out2)];
+          lines.push(`<path class="pull line" style="stroke:url(#${id})" d="M${f1(p.x)} ${f1(p.y)}C${f1(c1.x)} ${f1(c1.y)} ${f1(c2.x)} ${f1(c2.y)} ${f1(q.x)} ${f1(q.y)}" stroke-width="1.8" opacity="${line.toFixed(2)}"/>`);
+        }
+        if (lines.length) {
+          const [c0, c1] = g.sign < 0 ? ['neg', 'pos'] : ['pos', 'neg'];
+          under.push(`<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f1(pa.x)}" y1="${f1(pa.y)}" x2="${f1(pb.x)}" y2="${f1(pb.y)}"><stop offset="0" class="q-${c0}"/><stop offset="1" class="q-${c1}"/></linearGradient></defs>`, ...lines);
+        }
+      }
+      // The small − and + stand beside the two places, on the side of the line that is up where the step begins.
+      const up = scale(n, perp(norm(sub(y, x))).y < 0 ? 1 : -1);
+      const mark = (c: Vec, sign: number) =>
+        over.push(`<text class="pq ${sign > 0 ? 'pos' : 'neg'}" x="${f1(c.x)}" y="${f1(c.y)}" dy="0.35em" opacity="${f1(op)}">${sign > 0 ? '+' : '−'}</text>`);
+      if (g.markA) mark(add(pa, scale(up, ra + 9)), g.sign);
+      if (g.markB) mark(add(pb, scale(up, rb + 9)), -g.sign);
+    }
+  };
   const pulls = () => {
+    if (inp.grips) return grips(inp.grips);
     if (!step?.pulls?.length) return;
     const adj = adjacency(topo);
     const en = (id: string) => ELECTRONEGATIVITY[topo.atoms.get(id)?.el ?? ''] ?? 2.2;
@@ -1230,6 +1385,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   // (What does not itself move but changes with the event, such as the strands that stay in a bond
   // whose order changes, changes in the instant too.)
   const e = win.during ? (K ? reachPairs(win.frac, K).charge : win.prog) : win.post ? 1 : 0;
+  gone = e;
   // The pairs an atom keeps make room for what has come or close up after what has gone: set off by
   // the instant, quickly, but turning (they are pushed round, they do not change places).
   const eTurn = win.during && K ? 1 - Math.pow(1 - clamp((win.frac - K.snap) / (1 - K.snap), 0, 1), 2.2) : e;
@@ -1316,6 +1472,15 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   }
   const left = (m: Move) => (flight.get(m) ?? 0) > 0.02;
   const arrived = (m: Move) => (flight.get(m) ?? 0) >= 0.999;
+  for (const m of jumps) {
+    const [from, to] = [m.ar.src!.a, m.ar.dst!.a];
+    if (hopped.has(keyOf(from, to))) continue;
+    const row = jumps.filter((o) => o.ar.src!.a === from && o.ar.dst!.a === to);
+    const [x, y] = [B.atoms.get(from), B.atoms.get(to)];
+    const [qx, qy] = [x ? formalCharge(B, x) : 0, y ? formalCharge(B, y) : 0];
+    const turns = row.findIndex((_, i) => qx + i + 1 > 0 || qy - i - 1 <= 0);
+    hopped.set(keyOf(from, to), clamp(flight.get(row[turns < 0 ? row.length - 1 : turns]) ?? 0, 0, 1));
+  }
   const arc = (m: Move): ((u: number) => Vec) | null => {
     const p0 = site(m, 'src');
     const p1 = site(m, 'dst');

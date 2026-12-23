@@ -29,7 +29,7 @@ import {
   type Vec,
 } from '../util/math';
 import { hashString } from '../util/rng';
-import { blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, stableDomains, stableFreeAngle, turnOf, type ChargeLaw } from './pairs';
+import { blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, gripsOf, stableDomains, stableFreeAngle, turnOf, type ChargeLaw } from './pairs';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const f1 = (n: number) => n.toFixed(1);
@@ -72,6 +72,12 @@ export interface DrawOptions {
   palette?: 'red-positive' | 'red-negative';
   /** The heat of a reaction at the moment it happens (flash, ring, the shaking round about). On unless false. */
   heat?: boolean;
+  /**
+   * 'clear' look: the pull between two charges is drawn for as long as it is there, up to the instant in
+   * which they react, and the number of its lines is its strength (pairs.ts, gripsOf). On unless false:
+   * then only while one comes to the other, as it was before (depiction.md 2.12).
+   */
+  grip?: boolean;
 }
 
 export type Look = 'color' | 'glow' | 'cause' | 'tangible' | 'reach' | 'snap' | 'meet' | 'force' | 'clear';
@@ -286,6 +292,7 @@ export class StageView {
     const tl = this.tl;
     if (!tl) return;
     const step = tl.steps[k] as StepAnim | undefined;
+    this.gripping = opt.grip !== false;
     const cam = this.updateCamera(k, t);
     const out: string[] = [];
     // On a small screen the whole scene shrinks with the stage, and an electron would end up
@@ -545,7 +552,7 @@ export class StageView {
     // colour. Where the solvent itself is the subject (evaporation, ice), it keeps its colours.
     const quiet = tl.steps.some((s) => s.arrows.length > 0 || !!s.shifts?.length) ? 'quiet' : 'plain';
     if (this.svg.dataset.crowd !== quiet) this.svg.dataset.crowd = quiet;
-    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear }) : null;
+    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k] } : {}) }) : null;
     if (clear && step) {
       // Heat first, then wakes: both lie under the molecules, which stay in sight at the very moment they change.
       if (opt.heat !== false) out.push(heatUnder(step, t, this.uid));
@@ -1119,14 +1126,16 @@ export class StageView {
    * and of other signs. Of all places round all its atoms the best one is taken, once, from the
    * world's own coordinates; it is kept as an offset from that atom and turns with the ion.
    */
+  /** DrawOptions.grip. */
+  private gripping = true;
   private signCache = new WeakMap<World, IonLabel[]>();
   private ionSigns(w: World): IonLabel[] {
     let list = this.signCache.get(w);
     if (list) return list;
     list = [];
     // (The same at the end of a step and at the start of the next.)
-    const next = this.tl?.steps.find((s, j, all) => s.before === w || (j > 0 && all[j - 1].after === w));
-    const pulls = next?.pulls ?? [];
+    const at = this.tl?.steps.findIndex((s, j, all) => s.before === w || (j > 0 && all[j - 1].after === w)) ?? -1;
+    const pulls = at < 0 ? [] : this.gripping ? gripsOf(this.tl!)[at] : this.tl!.steps[at].pulls ?? [];
     const solid = new Set([...w.crystals.values()].flat());
     const metalPiece = new Set([...w.crystals.values()].filter((ids) => ids.some((id) => w.atoms.get(id)?.lattice)).flat());
     const all = [...w.atoms.values()].filter((a) => !a.gone);

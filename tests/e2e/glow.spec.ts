@@ -188,6 +188,8 @@ test('침전: 고체에 들어간 이온에는 전하 글자가 없다', async (
 });
 
 test('모든 비교 장면: 페이지 오류가 없고 원자 기호 안에 전하 부호가 없다', async ({ page }) => {
+  // (Goes through every scene there is, and there are more of them with time.)
+  test.setTimeout(180_000);
   await open(page, 'acid');
   const scenes = await page.locator('button[data-scene]').evaluateAll((buttons) => buttons.map((button) => button.getAttribute('data-scene')!));
   expect(scenes.length).toBeGreaterThan(0);

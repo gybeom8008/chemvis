@@ -45,6 +45,8 @@ export class Stage {
   look: Look = 'color';
   /** Things have weight (CompileOptions.weight). Off: as it was before that. */
   weight = true;
+  /** The pull is drawn up to the instant of the reaction, with as many lines as it is strong (DrawOptions.grip). */
+  grip = true;
   /** Which colour means which charge (glow look). */
   palette: 'red-positive' | 'red-negative' = 'red-positive';
   /** Runs after each drawn frame. */
@@ -78,6 +80,7 @@ export class Stage {
       instant: pairs && forced,
       clack: pairs && this.look === 'clear',
       weight: pairs && this.look === 'clear' && this.weight,
+      grip: this.grip,
     });
     if (res.timeline) {
       this.src = src;
@@ -93,14 +96,14 @@ export class Stage {
     this.player.speed = this.speed;
     this.player.tick(dt);
     if (!this.tl) return;
-    this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: this.motion ? clock : 0, motion: this.motion, dt: this.motion ? dt : 0, style: this.style, look: this.look, palette: this.palette });
+    this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: this.motion ? clock : 0, motion: this.motion, dt: this.motion ? dt : 0, style: this.style, look: this.look, palette: this.palette, grip: this.grip });
     this.onFrame?.();
   }
 
   /** Draw one moment and hold it. */
   still(k: number, t: number): void {
     this.player.seek(k, t);
-    if (this.tl) this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: 0, motion: false, style: this.style, look: this.look, palette: this.palette });
+    if (this.tl) this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: 0, motion: false, style: this.style, look: this.look, palette: this.palette, grip: this.grip });
     this.onFrame?.();
   }
 

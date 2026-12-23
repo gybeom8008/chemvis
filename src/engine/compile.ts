@@ -295,6 +295,11 @@ export interface CompileOptions {
    * the water about gives way to what comes through it, and only then.
    */
   weight?: boolean;
+  /**
+   * With `weight`, on unless false: two ions that an electron has just made of two atoms side by side
+   * draw each other from that instant, and snap together until they touch.
+   */
+  grip?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -332,6 +337,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.instant = ctx.encounter && !!opts.instant;
   ctx.clack = ctx.instant && !!opts.clack;
   ctx.weight = ctx.clack && !!opts.weight;
+  ctx.grip = ctx.weight && opts.grip !== false;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -524,6 +530,8 @@ class Ctx {
   clack = false;
   /** See CompileOptions.weight. */
   weight = false;
+  /** See CompileOptions.grip. */
+  grip = false;
   /** Where something that wanders is knocked on in this step (body.ts): the water nearest behind it does it. */
   knocks: Knock[] = [];
   /** The first moment in this step at which something that was drawn is where it was drawn to. */
@@ -5676,11 +5684,40 @@ class Ctx {
           this.blow(side, this.w.atoms.get(own)!, norm(sub(before.atoms.get(own)!, before.atoms.get(other)!)), at, force * 0.8);
         }
       }
+      if (this.grip) this.meetNew();
       const pushedAside = this.giveWay();
       this.followThrough(before, (id) => handed.has(id) || pushedAside.has(id));
     }
     A.after = cloneWorld(this.w);
     if (!this.mid) A.mid = A.before;
+  }
+
+  /**
+   * CompileOptions.grip: electrons have gone over one by one, and what gave them is now + and what took
+   * them −. The two were only near each other; now they draw each other, and in the next moment they touch.
+   */
+  meetNew(): void {
+    const at = this.A.strike;
+    if (at === undefined) return;
+    const solid = new Set([...this.w.crystals.values()].flat());
+    const seen = new Set<string>();
+    for (const ar of this.A.arrows) {
+      if (ar.kind !== 'single' || !ar.src || !ar.dst || ar.src.kind === 'bond' || ar.dst.kind !== 'atom') continue;
+      const [x, y] = [this.w.atoms.get(ar.src.a), this.w.atoms.get(ar.dst.a)];
+      if (!x || !y || x === y || seen.has(x.id) || seen.has(y.id) || solid.has(x.id) || solid.has(y.id)) continue;
+      if (formalCharge(this.w, x) <= 0 || formalCharge(this.w, y) >= 0) continue;
+      const [p, q] = [component(this.w, x.id), component(this.w, y.id)];
+      const way = dist(x, y) - element(x.el).r - element(y.el).r - 7;
+      if (p.includes(y.id) || way < 1 || way > 80) continue;
+      [...p, ...q].forEach((id) => seen.add(id));
+      const [m, n] = [p, q].map((ids) => ids.reduce((sum, id) => sum + weightOf(this.w.atoms.get(id)!.el), 0));
+      const u = norm(sub(y, x));
+      const end = Math.min(1, at + 0.2 / this.secs);
+      for (const [ids, by] of [[p, scale(u, (way * n) / (m + n))], [q, scale(u, (-way * m) / (m + n))]] as const) {
+        const c = centerOf(this.w, ids);
+        this.moveGroup(this.group(ids), c, [c, add(c, by)], 0, at, end, 1, 'pull');
+      }
+    }
   }
 
   /** Where the heat of the reaction is reckoned from: the world before the first step whose heat is still unknown. */

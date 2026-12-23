@@ -73,6 +73,8 @@ test('a new script is written on an empty canvas, its controls waiting', async (
 });
 
 test('every tutorial chapter plays through without errors', async ({ page }) => {
+  // (Goes through every scene there is, and there are more of them with time.)
+  test.setTimeout(180_000);
   const errors = collectErrors(page);
   await page.goto('./?still');
   await page.locator('#btn-tutorial').click();

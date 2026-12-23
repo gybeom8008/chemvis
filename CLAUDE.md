@@ -23,7 +23,7 @@ AI가 쓴 짧은 장면 대본을 화학 반응의 장면(원자, 전자, 결합
 
 ## 지킬 것
 
-- 지금 앱의 그림은 `look: 'clear'`와 `clack`, `weight`다([depiction.md](docs/plan/depiction.md) 2.10, 2.11. 2026-12-23에 윤범님 말로 기호와 움직임을 다시 고쳤다). 반응 표현을 고칠 때는 비교 화면(`/concept/`, `src/compare/compare.ts`)에서 고친 뒤 앱의 `src/ui/viewer.ts`(`compileOptions`, `drawn`)에 옮긴다.
+- 지금 앱의 그림은 `look: 'clear'`와 `clack`, `weight`다([depiction.md](docs/plan/depiction.md) 2.10–2.12. 2026-12-23에 윤범님 말로 기호와 움직임을 다시 고쳤다). 반응 표현을 고칠 때는 비교 화면(`/concept/`, `src/compare/compare.ts`)에서 고친 뒤 앱의 `src/ui/viewer.ts`(`compileOptions`, `drawn`)에 옮긴다.
 - 비교 화면의 왼쪽('견줄 방식')은 바로 직전 상태, 오른쪽('검토할 방식')은 이번에 바꾼 것으로 둔다.
 - 고친 화면은 사진이 아니라 윤범님이 직접 조작할 수 있는 페이지로 보인다(비교 화면에 장면이나 옵션을 더하고 push한 뒤 주소를 드린다).
 - 움직임과 그림은 먼저 코드를 읽고 수치로 확인한다: `npm test`(동선 검사 포함), `npm run flicker`(표시가 튀는지), `npm run cross`(전자쌍이 가로지르거나 늘어나는지), `npm run e2e`. 캡처(`npm run shot`)는 코드로 알 수 없는 것을 볼 때만 쓴다. 정지 화면만 보고 움직임을 확인했다고 말하지 않는다.

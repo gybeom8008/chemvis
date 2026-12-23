@@ -64,7 +64,7 @@ export function pairsKeyRows(palette: Palette, heat = true): [string, string][] 
     [SHARED(palette), '두 원자가 함께 가진 전자쌍(결합)'],
     [DOUBLE(palette), '이중 결합(전자쌍 두 개)'],
     [HOT(palette), '지금 옮겨 가는 전자쌍'],
-    [FORCE(palette), '−와 +가 서로 끌어당기는 힘'],
+    [FORCE(palette), '−와 +가 서로 끌어당기는 힘. 가닥이 많을수록 세요'],
   ];
   if (heat) rows.push([HEAT(true, palette), '열이 나올 때: 하얗게 번쩍이고 물결이 퍼져요'], [HEAT(false, palette), '열을 흡수할 때: 푸른 물결이 모여들어요']);
   return rows;

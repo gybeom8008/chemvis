@@ -61,9 +61,9 @@ export function pumpBody(x: number, m: { y0: number; y1: number }): string {
   return rect('protein plate', x - 50, y, 100, h, 20) + rect('groove way', x - 35, y + 6, 70, h - 12, 14);
 }
 
-/** A − that was left behind when its + was carried out. */
-export const leftBehind = (p: { x: number; y: number }, op: number): string =>
-  op < 0.02 ? '' : `<g class="left" transform="translate(${f(p.x)} ${f(p.y)})" opacity="${op.toFixed(2)}"><circle r="10"/><path d="M-5 0H5"/></g>`;
+/** What was left behind at the membrane when a charged particle went through: a −, or a + if that was a −. */
+export const leftBehind = (p: { x: number; y: number }, op: number, plus = false): string =>
+  op < 0.02 ? '' : `<g class="left${plus ? ' pos' : ''}" transform="translate(${f(p.x)} ${f(p.y)})" opacity="${op.toFixed(2)}"><circle r="10"/><path d="M-5 0H5${plus ? 'M0 -5V5' : ''}"/></g>`;
 
 /** Two electrons on their way through a pump. */
 export const electronPair = (p: { x: number; y: number }, op: number): string =>

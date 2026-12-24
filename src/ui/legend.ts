@@ -129,8 +129,7 @@ const REAL: Item[] = [
     ),
   },
   { key: 'sei', label: 'SEI 막(전지의 흑연 표면에 생기는 막)', svg: sw('<circle class="sei" cx="18" cy="11" r="9"/>') },
-  { key: 'protein', label: '막 단백질(통로·펌프·ATP 합성 효소). 짙은 부분은 돌아가요', svg: sw('<rect class="protein plate" x="6" y="2" width="9" height="18" rx="4"/><rect class="protein plate" x="21" y="2" width="9" height="18" rx="4"/>') },
-  { key: 'left', label: '막을 지나간 +가 두고 간 −. 막 너머의 +와 서로 끌어당겨요', svg: sw('<g class="left" transform="translate(18 11)"><circle r="9"/><path d="M-4.5 0H4.5"/></g>') },
+  { key: 'protein', label: '막 단백질(통로·펌프·ATP 합성 효소)', svg: sw('<rect class="protein plate" x="6" y="2" width="9" height="18" rx="4"/><rect class="protein plate" x="21" y="2" width="9" height="18" rx="4"/>') },
 ];
 
 const APP: Item[] = [
@@ -200,7 +199,6 @@ function used(tl: Timeline | null, lens: Lens): Set<string> {
       if (lensEver('charge') && !a.crowd && formalCharge(w, a) !== 0) on.add('charge');
     }
     if (w.proteins.length) on.add('protein');
-    if (w.left?.length) on.add('left');
   }
   if (lensEver('oxidation')) on.add('ox');
   if (lensEver('attract')) on.add('attract');
@@ -262,11 +260,16 @@ export function legendHtml(tl: Timeline | null, lens: Lens): string {
  * Legend panel HTML for the electron-pair drawing (the app's way, docs/plan/depiction.md): charge
  * as light, pairs as pouches, the heat of a reaction (when it is shown).
  */
-export function pairsLegendHtml(palette: Palette, heat: boolean): string {
+export function pairsLegendHtml(palette: Palette, heat: boolean, tl?: Timeline | null): string {
   let html = '<p class="lg-title">범례</p><ul class="lg-list lg-pairs">';
-  for (const [svg, text] of pairsKeyRows(palette, heat)) html += `<li>${svg}<span>${esc(text)}</span></li>`;
+  for (const [svg, text] of pairsKeyRows(palette, heat, tl ? membraneMarks(tl) : undefined)) html += `<li>${svg}<span>${esc(text)}</span></li>`;
   const law = heat ? PAIRS_LAW : PAIRS_LAW_COLD;
   return html + `</ul><p class="lg-law">${esc(law)}</p>`;
+}
+
+/** Which marks of a membrane a scene shows at some time (their rows are in the legend only then). */
+function membraneMarks(tl: Timeline): { left: boolean; wheel: boolean } {
+  return { left: tl.steps.some((s) => !!s.after.left?.length || !!s.left?.length), wheel: tl.initial.proteins.some((p) => p.kind === 'synthase') };
 }
 
 /** Start (or stop) the animations in one legend row. */

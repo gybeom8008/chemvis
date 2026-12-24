@@ -398,11 +398,11 @@ export interface StepAnim {
   /** Atoms that are drawn together in this step: the one that comes (a) and the one it comes to (b). */
   pulls?: { a: string; b: string }[];
   /** Two of the same charge that come near each other in this step and are pushed back: the two atoms that face each other. */
-  pushes?: { a: string; b: string }[];
+  pushes?: { a: string; b: string; /** They were already as the step began. */ held?: boolean; /** They no longer do: they give way as the step begins. */ ends?: boolean }[];
   /** Wheels of ATP synthases that turn in this step: from what angle, and when each notch begins (enzyme.ts, turnAt). */
   turns?: { name: string; from: number; at: number[] }[];
-  /** The − that a + leaves behind when it is carried out of the cell (World.left): from `from` on it is there. */
-  left?: { id: string; from: number; keys: Keyframe[] }[];
+  /** What a charged particle leaves behind at the membrane (World.left): from `from` on it is there; one that goes with the particle that takes it away, until `to`. */
+  left?: { id: string; plus?: boolean; from: number; to?: number; keys: Keyframe[] }[];
   /** Electron pairs that go through a pump and take what is + along: there from `from` to `to`. */
   carriers?: { from: number; to: number; keys: Keyframe[] }[];
   /** Energy before and after the step (energy diagram); barrier = height of the hump above `from`. */

@@ -841,7 +841,7 @@ svg[data-skin='clear'] .etrail {
 .groove.way {
   opacity: 0.22;
 }
-/* The charge a + leaves behind when it is carried out through a membrane. */
+/* The charge that is left behind when a charged particle goes through a membrane: the opposite of its own. */
 .left circle {
   fill: var(--q-neg);
   opacity: 0.22;
@@ -851,4 +851,10 @@ svg[data-skin='clear'] .etrail {
   stroke: var(--q-neg-ink);
   stroke-width: 3;
   stroke-linecap: round;
+}
+.left.pos circle {
+  fill: var(--q-pos);
+}
+.left.pos path {
+  stroke: var(--q-pos-ink);
 }

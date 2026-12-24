@@ -4,6 +4,7 @@
  * `data-skin='clear'`), so that a mark looks the same here as on the stage. Shared by the app's
  * legend and the compare page.
  */
+import { leftBehind } from '../render/enzyme';
 import { pulledPouch } from '../render/pouch';
 
 export type Palette = 'red-positive' | 'red-negative';
@@ -56,8 +57,16 @@ const HEAT = (out: boolean, p: Palette) => {
     `<circle cx="26" cy="20" r="19" fill="url(#${id})"/>` + atom(26, 20, 8, 'H') + (out ? tip(50, 1) + tip(2, -1) : tip(37, -1) + tip(15, 1)));
 };
 
-/** The rows: each a picture and what it means. `heat`: with the two rows of the heat of a reaction. */
-export function pairsKeyRows(palette: Palette, heat = true): [string, string][] {
+/** The − that is left at a membrane, under it. */
+const LEFT = (p: Palette) => mark(p, 52, () => '<rect class="protein plate" x="4" y="5" width="44" height="7" rx="3"/>' + leftBehind({ x: 26, y: 25 }, 1));
+/** The wheel of an ATP synthase and its axle. */
+const WHEEL = (p: Palette) =>
+  mark(p, 52, (id) => `<defs><linearGradient id="${id}"><stop offset="0" class="turn-0"/><stop offset="0.42" class="turn-1"/><stop offset="1" class="turn-2"/></linearGradient></defs>` +
+    `<rect class="protein turning" x="23" y="18" width="6" height="17" rx="2" style="fill:url(#${id})"/><rect class="protein turning" x="8" y="6" width="36" height="16" rx="3" style="fill:url(#${id})"/>` +
+    [13, 23, 33].map((x) => `<rect class="groove" x="${x}" y="6" width="6" height="16" rx="1.5"/>`).join(''));
+
+/** The rows: each a picture and what it means. `heat`: with the two rows of the heat of a reaction. `membrane`: which marks of a membrane the scene has. */
+export function pairsKeyRows(palette: Palette, heat = true, membrane?: { left: boolean; wheel: boolean }): [string, string][] {
   const rows: [string, string][] = [
     [ION(true, palette), '전자가 모자란 이온(+)'],
     [ION(false, palette), '전자가 더 많은 이온(−)'],
@@ -68,6 +77,8 @@ export function pairsKeyRows(palette: Palette, heat = true): [string, string][] 
     [HOT(palette), '지금 옮겨 가는 전자쌍'],
     [FORCE(palette), '전자쌍이 +인 원자에 끌리는 모습. 전하가 클수록 안쪽 선이 많고, 가까울수록 길어져요'],
   ];
+  if (membrane?.left) rows.push([LEFT(palette), '이온이 막을 지나가면 떠난 쪽에 남는 반대 전하. 막 너머의 이온과 서로 끌어당겨요']);
+  if (membrane?.wheel) rows.push([WHEEL(palette), 'ATP 합성 효소의 바퀴와 축(돌아가는 부분)']);
   if (heat) rows.push([HEAT(true, palette), '열이 나올 때: 하얗게 번쩍이고 물결이 퍼져요'], [HEAT(false, palette), '열을 흡수할 때: 푸른 물결이 모여들어요']);
   return rows;
 }

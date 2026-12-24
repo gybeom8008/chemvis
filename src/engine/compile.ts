@@ -35,10 +35,11 @@ import {
 } from '../util/math';
 import { Rng } from '../util/rng';
 import { flung, jostled, reader, wagged, weightOf, yielded, type Disc, type Knock } from './body';
-import { IN, NOTCH, NOTCH_SECS, OUT, STROKE, WHEEL, pressOf, seenAt, shut, turnAt } from './enzyme';
+import { GROOVES, IN, NOTCH, NOTCH_SECS, OUT, STROKE, WHEEL, pressOf, seenAt, shut, turnAt } from './enzyme';
 import type { ArrowAnim, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
 import { HOP_WAIT, NEXT_AT, SEEN, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, hopProgress, inTurn, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
+  type LeftBehind,
   sameFormula,
   allComponents,
   anchorOf,
@@ -424,6 +425,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   arrangeHydrogenBonds(ctx);
   resolveOverlaps(ctx, new Set());
   if (ctx.weight) partWater(ctx);
+  ctx.clearEnzyme();
   const initial = cloneWorld(ctx.w);
   ctx.placedAt = new Map([...ctx.w.atoms].map(([id, a]) => [id, { x: a.x, y: a.y }]));
   ctx.placed = initial;
@@ -516,6 +518,13 @@ function compileSteps(ctx: Ctx, input: StepAst[]): StepAnim[] {
     if (ctx.continuation) ctx.layoutMovable = ctx.changedAtoms(before);
     ctx.finishStep(before);
     if (ctx.continuation) ctx.errors.push(...worldErrors(ctx.w).map((d) => ({ ...d, line: s.line })));
+    // Two that were pressed against each other at the end of the step before still are as this one begins.
+    for (const p of steps[steps.length - 1]?.pushes ?? []) {
+      if (p.ends) continue;
+      const on = anim.pushes?.find((q) => (q.a === p.a && q.b === p.b) || (q.a === p.b && q.b === p.a));
+      if (on) on.held = true;
+      else (anim.pushes ??= []).push({ a: p.a, b: p.b, held: true, ends: true });
+    }
     steps.push(anim);
   });
   return steps;
@@ -989,6 +998,17 @@ class Ctx {
     return false;
   }
 
+  /** Water of the crowd that has ended up in the head of an ATP synthase goes elsewhere on its side. */
+  clearEnzyme(): void {
+    if (!this.w.proteins.some((p) => p.kind === 'synthase')) return;
+    for (const c of allComponents(this.w)) {
+      if (!this.w.atoms.get(c[0])!.crowd || !c.some((id) => this.inEnzyme(this.w.atoms.get(id)!, 6))) continue;
+      const at = centerOf(this.w, c);
+      const to = this.freePoint(this.region(this.stage.membrane!.inside), 34, 44) ?? this.freePoint(this.region(this.stage.membrane!.inside), 22, 40);
+      if (to) for (const id of c) shift(this.w.atoms.get(id)!, sub(to, at));
+    }
+  }
+
   /** Is this place taken up by the head of an ATP synthase? */
   inEnzyme(p: Vec, pad: number): boolean {
     const m = this.stage.membrane;
@@ -1311,7 +1331,7 @@ class Ctx {
    * bumps into it, it is knocked on, is slowed, and is bumped again from another side.
    */
   jostle(ids: string[], via: Vec[], t0: number, t1: number, region: Region | null, rotation = 0, wiggle = 1): void {
-    const from = Math.max(t0, 0.05);
+    const from = Math.max(t0, Math.min(0.05, t1 * 0.4));
     const most = Math.max(via.length - 1, Math.floor(((t1 - from) * this.secs) / 0.34));
     const lens = via.slice(1).map((p, i) => dist(p, via[i]));
     const total = lens.reduce((s, l) => s + l, 0) || 1;
@@ -4886,7 +4906,12 @@ class Ctx {
     const oh = this.groupOH(A);
     if (!oh) this.fail(`${ra}에 결합한 -OH가 없어요. 축합은 -OH와 결합한 원자를 먼저 적어요.`);
     const pocket = this.w.proteins.find((p) => p.holds?.wall === B && p.holds.axle === A);
-    if (this.weight && pocket && shut(pocket.turn ?? 0) < 0.9) this.warn(`아직 ${pocket.name}의 주머니가 눌리지 않았어요. 바퀴를 돌리는 단계(cross 3 H+ via ${pocket.name})를 먼저 적어 주세요.`);
+    if (pocket && this.A.turns?.some((x) => x.name === pocket.name)) this.fail('주머니에 넣는 것(bind), 바퀴를 돌리는 것(cross), 잇는 것(condensation)은 단계를 나누어 적어 주세요.');
+    if (this.weight && pocket && shut(pocket.turn ?? 0) < 0.9) {
+      const more = Math.round((((120 - (pocket.turn ?? 0)) % 360) + 360) % 360 / NOTCH);
+      this.warn(`아직 ${pocket.name}의 주머니가 눌리지 않았어요. H+가 ${more}개 더 지나가야 해요. 앞 단계에 cross ${more} H+ via ${pocket.name}를 적어 주세요.`);
+    }
+    if (this.weight && !pocket && dist(this.w.atoms.get(A)!, this.w.atoms.get(B)!) > 160 && !this.stepCmds.some((c) => c.op === 'approach')) this.warn(`${ra}와(과) ${rb}이(가) 멀리 떨어져 있어요. 앞 단계에서 approach ${rb} ${ra}로 가까이 두면 이어지는 모습이 잘 보여요.`);
     // Of B's hydrogens, the one nearest the -OH leaves with it.
     const selectedH = this.reference?.steps[this.A.index]?.shifts?.find((s) => s.src.kind === 'lp' && s.src.a === oh.id && s.dst.kind === 'bond')?.dst.b;
     const hb = (selectedH && this.w.atoms.get(selectedH)) || neighbors(this.w, B)
@@ -4931,11 +4956,38 @@ class Ctx {
   }
 
   /**
+   * The way of a water's O to the place `spot` beside the molecule `mol`: straight, or else round one corner. It stays in the
+   * picture, on its side of a membrane and out of an enzyme. Null if there is no such way. `was`: the molecule before it made room.
+   * `cost`: how long the way is, and how close it passes by the molecule.
+   */
+  waysTo(spot: Vec, mol: Atom[], was: Atom[]): (from: Vec) => { way: Vec[]; cost: number } | null {
+    const turned = was.filter((x) => mol.some((o) => o.id === x.id && dist(o, x) > 1));
+    const both = [...mol, ...turned];
+    const clear = (p: Vec, q: Vec) => this.wayIn(p, q, mol) && this.around(p, q).length === 2 && (!this.stage.membrane || this.sideOf(p) === this.sideOf(q));
+    // (Its H stand out from it: a way that leaves room for them is worth being longer, up to where it goes in.)
+    const most = turned.length ? 34 : 18;
+    const room = (p: Vec, q: Vec) => Math.min(most, ...Array.from({ length: 13 }, (_, i) => lerpV(p, q, i / 12)).filter((v) => dist(v, spot) > 46).flatMap((v) => both.map((x) => dist(v, x) - element(x.el).r - element('O').r)));
+    let corners: Vec[] | null = null;
+    return (from) => {
+      const straight = clear(from, spot) ? { way: [from, spot], cost: dist(from, spot) + (turned.length ? 8 * (most - room(from, spot)) : 0) } : null;
+      if (straight && !turned.length) return straight;
+      if (!corners) {
+        corners = [];
+        for (let x = 40; x <= this.stage.width - 40; x += 20) for (let y = 40; y <= this.stage.height - 34; y += 20) if (clear({ x, y }, spot)) corners.push({ x, y });
+      }
+      const by = corners.map((q) => ({ q, l: dist(from, q) + dist(q, spot) })).sort((p, q) => p.l - q.l).filter(({ q }) => clear(from, q)).slice(0, 80)
+        .map(({ q, l }) => ({ q, l: l + 8 * (most - Math.min(room(from, q), room(q, spot))) })).sort((p, q) => p.l - q.l)[0];
+      return by && !(straight && straight.cost <= by.l + 40) ? { way: [from, by.q, spot], cost: by.l + 40 } : straight;
+    };
+  }
+
+  /**
    * Where the O of a water comes to split the bond A–B: beside A, in the opening next to B. An atom that has four
    * bonds has no such opening: the three that stay go round it, in the order in which they stand, until the
    * five are evenly spaced. `mol`: the molecule as it then is; `moved`: what has to go round A for it.
+   * `side`: on that side of the bond (1, −1), if there is about as much room there as on the other.
    */
-  besideBond(A: string, B: string): { spot: Vec; mol: Atom[]; moved: { ids: string[]; angle: number }[] } {
+  besideBond(A: string, B: string, side?: number): { spot: Vec; mol: Atom[]; moved: { ids: string[]; angle: number }[] } {
     const Aat = this.w.atoms.get(A)!;
     const Bpos = this.w.atoms.get(B)!;
     const mol = component(this.w, A).map((id) => this.w.atoms.get(id)!);
@@ -4960,7 +5012,9 @@ class Ctx {
           const spot = add(Aat, fromAngle(b + m * FIFTH, reach));
           return { spot, mol: there, moved, score: score(spot, there) };
         });
-        return ways[0].score >= ways[1].score ? ways[0] : ways[1];
+        const best = ways[0].score >= ways[1].score ? 0 : 1;
+        const asked = side === undefined ? best : side > 0 ? 0 : 1;
+        return ways[ways[asked].score > ways[best].score - 8 ? asked : best];
       }
     }
     const angs = nb.map((id) => angleOf(sub(this.w.atoms.get(id)!, Aat))).sort((p, q) => p - q);
@@ -4981,10 +5035,16 @@ class Ctx {
    * The water that splits the bond A–B (CompileOptions.encounter): of the free water molecules the
    * one that has the shortest straight way to where it goes in beside A, and has to turn least.
    */
+  waterSide: number | undefined;
   waterAtHand(A: string, B: string): string[] | null {
     const Bpos = this.w.atoms.get(B)!;
-    // (The same place as `hydrolysis` chooses.)
-    const { spot, mol } = this.besideBond(A, B);
+    // (The same place as `hydrolysis` chooses; where A has to make room, the side that the water gets to more easily.)
+    const stood = component(this.w, A).map((id) => this.w.atoms.get(id)!);
+    const places = (this.besideBond(A, B).moved.length ? [1, -1] : [undefined]).map((side) => {
+      const { spot, mol } = this.besideBond(A, B, side);
+      return { side, spot, wayFrom: this.waysTo(spot, mol, stood) };
+    });
+    this.waterSide = undefined;
     const attached = new Set([...this.w.attached.values()].flat());
     let best: string[] | null = null;
     let least = Infinity;
@@ -4992,11 +5052,14 @@ class Ctx {
       if (formulaOf(this.w, c) !== 'H2O' || c.some((x) => attached.has(x) || this.A.tracks.has(x))) continue;
       const O = c.map((id) => this.w.atoms.get(id)!).find((x) => x.el === 'O')!;
       const H = c.map((id) => this.w.atoms.get(id)!).filter((x) => x.el === 'H').sort((p, q) => dist(p, Bpos) - dist(q, Bpos))[0];
-      const turn = Math.abs(signedAng(angleOf(sub(H, O)), angleOf(sub(Bpos, spot))));
-      const cost = dist(O, spot) + turn * 12 + (this.wayIn(O, spot, mol) && this.around(O, spot).length === 2 && (!this.stage.membrane || this.sideOf(O) === this.sideOf(spot)) ? 0 : 500);
-      if (cost < least) {
-        least = cost;
-        best = c;
+      for (const { side, spot, wayFrom } of places) {
+        const turn = Math.abs(signedAng(angleOf(sub(H, O)), angleOf(sub(Bpos, spot))));
+        const cost = (wayFrom(O)?.cost ?? dist(O, spot) + 500) + turn * 12;
+        if (cost < least) {
+          least = cost;
+          best = c;
+          this.waterSide = side;
+        }
       }
     }
     return best;
@@ -5007,7 +5070,9 @@ class Ctx {
     const ref = a[0];
     if (!ref || !ref.includes('~')) this.fail('가수분해는 이렇게 적어요: hydrolysis g1.C2~g2.N  (with w 로 물 분자를 고를 수 있어요)');
     const [A, B] = ref.split('~').map((r) => this.atom(r));
-    if (!getBond(this.w, A, B)) this.fail(`${ref}는 결합해 있지 않아요.`);
+    const cut = getBond(this.w, A, B);
+    if (!cut) this.fail(`${ref}는 결합해 있지 않아요.`);
+    if (cut!.order > 1) this.fail(`${ref}는 이중 결합이에요. 가수분해로 끊는 것은 단일 결합이에요.`);
     const withI = a.indexOf('with');
     let water: string[];
     const referenceShifts = this.reference?.steps[this.A.index]?.shifts;
@@ -5038,7 +5103,8 @@ class Ctx {
       // The water comes right up first: its O beside A, in the opening next to B, with the H that
       // B will take turned towards B. Then its pairs only have a bond's length to reach.
       const Aat = this.w.atoms.get(A)!;
-      const { spot, mol, moved } = this.besideBond(A, B);
+      const { spot, mol, moved } = this.besideBond(A, B, atHand ? this.waterSide : undefined);
+      const stood = component(this.w, A).map((id) => ({ ...this.w.atoms.get(id)! }));
       const from = { x: O.x, y: O.y };
       if (moved.length) {
         // Either H may be the one that B takes: the one that leaves the other where there is room for it.
@@ -5061,7 +5127,10 @@ class Ctx {
         this.fifth.add(A);
       }
       const rot = signedAng(angleOf(sub(hToB, O)), angleOf(sub(Bpos, spot)));
-      if (this.encounter && this.wayIn(from, spot, mol)) {
+      const way = this.encounter ? this.waysTo(spot, mol, stood)(from)?.way : null;
+      if (way?.length === 3) {
+        this.moveGroup(water, from, rounded(way, 2), rot, 0, 0.36, 0.8, 'pull');
+      } else if (this.encounter && this.wayIn(from, spot, mol)) {
         // Drawn straight in, turning as it comes: nothing goes round the molecule.
         const was = new Map(water.map((id) => [id, { x: this.w.atoms.get(id)!.x, y: this.w.atoms.get(id)!.y }]));
         const mid = centroid([...was.values()]);
@@ -5123,7 +5192,14 @@ class Ctx {
     const carries =
       kind === 'synthase' ? 'H+' : kind === 'channel' ? (a[3] && a[3] !== 'at' ? normalizeFormula(a[3]) : undefined) : undefined;
     if (this.w.proteins.some((p) => p.name === name)) this.fail(`이름 '${name}'은(는) 이미 썼어요.`);
-    this.w.proteins.push({ name, kind, x: clamp(x, 60, this.stage.width - (kind === 'synthase' && this.weight ? 410 : 60)), carries });
+    // (Its head reaches far to the right and down; to the left there has to be room for the H+ that come out.)
+    const head = kind === 'synthase' && this.weight;
+    const [x0, x1] = head ? [200, this.stage.width - 410] : [60, this.stage.width - 60];
+    if (head) {
+      if (x < x0 || x > x1) this.warn(`ATP 합성 효소의 자리는 ${x0}~${x1}이에요. ${clamp(x, x0, x1)}에 놓았어요.`);
+      if (pressOf(x, this.stage.membrane!).floor + 58 > this.stage.height) this.warn('이 무대에서는 ATP 합성 효소 아래가 좁아요. mito 무대에서 써 주세요. 예: stage mito');
+    }
+    this.w.proteins.push({ name, kind, x: clamp(x, x0, x1), carries });
   }
 
   proteinNamed(name: string) {
@@ -5179,21 +5255,31 @@ class Ctx {
     this.needMembrane('cross');
     // cross 3 H+ via a : the same crossing several times, one after another.
     if (/^\d+$/.test(a[0] ?? '')) {
-      const n = clamp(parseInt(a[0], 10), 1, 8);
+      const n = clamp(parseInt(a[0], 10), 1, MOST);
+      if (parseInt(a[0], 10) > MOST) this.warn(`cross는 한 단계에 ${MOST}개까지 그려요. 나머지는 다음 단계에 적어 주세요.`);
       if (this.throughWheel(a.slice(1), n)) return;
-      for (let i = 0; i < n; i++) this.crossOne(a.slice(1), i, n);
+      // (Which ones go is settled before the first of them has gone: none comes back in the same step.)
+      const ref = a[1] ?? '', viaI = a.indexOf('via');
+      let all: string[][] | null = null;
+      if (n > 1 && ref && !this.w.names.has(ref)) {
+        const [outN, inN] = (['outside', 'inside'] as const).map((s) => this.onSide(ref, s, 0).length);
+        all = this.onSide(ref, outN >= inN ? 'outside' : 'inside', viaI >= 0 ? this.proteinNamed(a[viaI + 1]).x : 500);
+        if (all.length && all.length < n) this.fail(`${ref}이(가) 많은 쪽에도 ${all.length}개뿐이에요. ${n}개가 필요해요.`);
+      }
+      for (let i = 0; i < n; i++) this.crossOne(a.slice(1), i, n, all?.[i]);
       return;
     }
     if (!this.throughWheel(a, 1)) this.crossOne(a, 0, 1);
   }
 
-  crossOne(a: string[], i: number, n: number): void {
+  crossOne(a: string[], i: number, n: number, chosen?: string[]): void {
     const ref = a[0];
     if (!ref) this.fail('막 통과는 이렇게 적어요: cross K+ via k  (통로 없이 지나가는 작은 분자는 cross O2)');
     const viaI = a.indexOf('via');
     const ch = viaI >= 0 ? this.proteinNamed(a[viaI + 1]) : null;
     let comp: string[];
     if (this.w.names.has(ref)) comp = this.mol(ref);
+    else if (chosen) comp = chosen;
     else {
       const outN = this.onSide(ref, 'outside', 0).length;
       const inN = this.onSide(ref, 'inside', 0).length;
@@ -5212,8 +5298,9 @@ class Ctx {
     const t0 = n > 1 ? (i / n) * 0.55 : 0;
     if (this.weight) {
       const enter = n > 1 ? lerp(0.32, 0.72, i / (n - 1)) : 0.56;
-      path[4] = this.chargeAcross(comp, c, path[3].x, to, enter - 0.8 / this.secs, enter + 0.2) ?? path[4];
-      this.passThrough(comp, path, !!ch, enter, Math.min(1, enter + (n > 1 ? 0.34 : 0.44)));
+      const row = this.chargeAcross(comp, path[3].x, to, enter + 0.03);
+      path[4] = row ?? path[4];
+      this.passThrough(comp, path, !!ch, enter, Math.min(1, enter + (n > 1 ? 0.34 : 0.44)), !!row);
     }
     else this.moveGroup(comp, c, path, 0, t0, n > 1 ? t0 + 0.45 : 1);
     this.A.trails.push(anchorOf(this.w, comp));
@@ -5225,21 +5312,25 @@ class Ctx {
    * the mouth of a channel; that catches it, and it is through at once and stopped by the water beyond.
    * One that needs no channel is knocked through the membrane as it is through the water.
    */
-  passThrough(comp: string[], path: Vec[], channel: boolean, enter: number, t1: number): void {
+  passThrough(comp: string[], path: Vec[], channel: boolean, enter: number, t1: number, row = false): void {
     const [from, near, , , goal] = path;
     if (!channel) {
       this.jostle(comp, path, 0, t1, null, 0, 0.7);
       return;
     }
     this.toMouth(comp, from, near, near, enter - 0.55 / this.secs, enter);
-    this.moveGroup(comp, near, [near, path[2], path[3], goal], 0, enter, t1, 1, 'push');
+    this.moveGroup(comp, near, [near, path[2], ...(row ? this.landing(path[3], goal) : [path[3], goal])], 0, enter, t1, 1, 'push');
   }
 
   /** CompileOptions.weight: from the start of the step it wanders toward `mouth`; once near, from `caught` on, it is drawn to `site`, and is there by `t1`. */
-  toMouth(comp: string[], from: Vec, mouth: Vec, site: Vec, caught: number, t1: number): void {
+  toMouth(comp: string[], from: Vec, mouth: Vec, site: Vec, caught: number, t1: number, fan?: { x: number; far: number }): void {
     const far = dist(from, mouth);
-    const by = far > 90 ? add(mouth, scale(norm(sub(from, mouth)), 52)) : from;
-    const region = this.region(this.sideOf(from) === 'outside' ? this.stage.membrane!.outside : this.stage.membrane!.inside);
+    // (From the open water, not along the membrane, where others lie.)
+    const up = this.sideOf(from) === 'outside' ? -1 : 1, dir = norm(sub(from, mouth));
+    const region = this.region(up < 0 ? this.stage.membrane!.outside : this.stage.membrane!.inside);
+    // (`fan`: several that come together stand side by side before it, those that go later further off.)
+    const by = far > 90 && fan ? { x: mouth.x + fan.x, y: clamp(mouth.y + up * fan.far, region.y + 20, region.y + region.h - 20) }
+      : far > 90 ? add(mouth, scale(Math.abs(dir.x) > 0.7 ? { x: Math.sign(dir.x) * 0.7, y: up * 0.714 } : dir, 52)) : from;
     if (far > 90) this.jostle(comp, this.around(from, by), 0, caught, region);
     this.moveGroup(comp, by, dist(mouth, site) > 1 ? [by, mouth, site] : [by, site], 0, caught, t1, 1, 'pull');
   }
@@ -5267,6 +5358,7 @@ class Ctx {
     const by = a.indexOf('by');
     const byElectrons = by >= 0;
     if (byElectrons && a[by + 1] !== 'e-') this.fail('펌프를 움직이는 전자는 이렇게 적어요: pump e 6 H+ out by e-');
+    if (byElectrons && a.length > by + 2) this.fail('by e- 뒤에는 아무것도 적지 않아요. 다른 이온은 다음 단계에 적어 주세요. 예: pump e 6 H+ out by e-');
     if (byElectrons) a = a.slice(0, by);
     const groups: { n: number; f: string; dir: 'out' | 'in' }[] = [];
     for (let i = 1; i < a.length; i += 3) {
@@ -5290,28 +5382,36 @@ class Ctx {
       const t1 = Math.min(1, t0 + span * 1.1);
       // (Weight: when the pump turns over for this group.)
       const turn = groups.length > 1 ? lerp(0.38, 0.76, gi / (groups.length - 1)) : 0.48;
-      const goals: Vec[] = [];
-      list.slice(0, g.n).forEach((comp, k) => {
-        const c = centerOf(this.w, comp);
-        this.detach(comp);
-        if (this.weight) {
-          // They are caught at their places in the pump, one after another. When all are there it turns over,
-          // and in one instant they are all on the other side.
-          const m = this.stage.membrane!;
-          const down = g.dir === 'in' ? 1 : -1;
-          const r = Math.max(...comp.map((id) => dist(this.w.atoms.get(id)!, c) + element(this.w.atoms.get(id)!.el).r));
-          const gap = Math.min(2 * r + 4, (86 - 2 * r) / Math.max(1, g.n - 1));
-          const site = { x: p.x + (k - (g.n - 1) / 2) * gap, y: (down > 0 ? m.y0 : m.y1) + down * (k % 2 ? 16 : 2) };
-          let goal = this.crossPath(c, site.x, g.dir === 'out' ? 'outside' : 'inside', 130)[4];
-          for (let i = 0; i < 12 && goals.some((q) => dist(q, goal) < 2 * r + 22); i++) goal = this.crossPath(c, site.x, g.dir === 'out' ? 'outside' : 'inside', 130 + 12 * i)[4];
-          goal = this.chargeAcross(comp, c, p.x, g.dir === 'out' ? 'outside' : 'inside', Math.max(0.02, turn - 0.8 / this.secs), turn) ?? goal;
+      const comps = list.slice(0, g.n), to = g.dir === 'out' ? 'outside' : 'inside';
+      if (this.weight) {
+        // They are caught at their places in the pump, one after another. When all are there it turns over,
+        // and in one instant they are all on the other side.
+        const m = this.stage.membrane!;
+        const down = g.dir === 'in' ? 1 : -1;
+        // (Each takes the place on its own side.)
+        comps.sort((q, s) => centerOf(this.w, q).x - centerOf(this.w, s).x);
+        const starts = comps.map((comp) => centerOf(this.w, comp));
+        const size = comps.map((comp, k) => Math.max(...comp.map((id) => dist(this.w.atoms.get(id)!, starts[k]) + element(this.w.atoms.get(id)!.el).r)));
+        const sites = comps.map((_, k) => ({ x: p.x + (k - (g.n - 1) / 2) * Math.min(2 * size[k] + 4, (86 - 2 * size[k]) / Math.max(1, g.n - 1)), y: (down > 0 ? m.y0 : m.y1) + down * (k % 2 ? 16 : 2) }));
+        comps.forEach((comp) => this.detach(comp));
+        const row = this.dealt(comps, sites.map((s) => s.x), comps.map((comp, k) => this.chargeAcross(comp, sites[k].x, to, turn + 0.02)));
+        const goals: Vec[] = [];
+        comps.forEach((comp, k) => {
+          const [c, site, r] = [starts[k], sites[k], size[k]];
+          let goal = row[k] ?? this.crossPath(c, site.x, to, 130)[4];
+          if (!row[k]) for (let i = 0; i < 12 && goals.some((q) => dist(q, goal) < 2 * r + 22); i++) goal = this.crossPath(c, site.x, to, 130 + 12 * i)[4];
           goals.push(goal);
           const there = turn - (0.2 + 0.24 * (g.n - 1 - k)) / this.secs;
-          this.toMouth(comp, c, { x: site.x, y: down > 0 ? m.y0 - 26 : m.y1 + 26 }, site, there - 0.5 / this.secs, there);
-          this.moveGroup(comp, site, [site, { x: site.x, y: down > 0 ? m.y1 + 26 : m.y0 - 26 }, goal], 0, turn, Math.min(1, turn + 0.4), 1, 'push');
+          this.toMouth(comp, c, { x: site.x, y: down > 0 ? m.y0 - 26 : m.y1 + 26 }, site, there - 0.5 / this.secs, there, { x: (k - (g.n - 1) / 2) * 44, far: gi ? 108 : 52 });
+          const out = { x: site.x, y: down > 0 ? m.y1 + 26 : m.y0 - 26 };
+          this.moveGroup(comp, site, [site, ...(row[k] ? this.landing(out, goal) : [out, goal])], 0, turn, Math.min(1, turn + 0.4), 1, 'push');
           this.focusMol(comp);
-          return;
-        }
+        });
+        return;
+      }
+      comps.forEach((comp, k) => {
+        const c = centerOf(this.w, comp);
+        this.detach(comp);
         const path = this.crossPath(c, p.x + (k - (g.n - 1) / 2) * 12, g.dir === 'out' ? 'outside' : 'inside', 130);
         this.moveGroup(comp, c, path, 0, t0, t1);
         this.focusMol(comp);
@@ -5320,53 +5420,148 @@ class Ctx {
   }
 
   /**
-   * CompileOptions.weight. Where a + that goes through the membrane ends up. If one before it has left a − behind on the
-   * side it comes to, it is drawn there. If not, it leaves a − behind itself, where it was, and the two draw each other
-   * from either side of the membrane: that is how a membrane comes to be charged.
-   * `gone`: when it goes from `from`; `over`: when it is through at `x`. Null: what goes is not +, or there is no room.
+   * CompileOptions.weight. What a charged particle does to the membrane it goes through (World.left), and where it ends up.
+   * The side it has left is short of its charge: a mark of the opposite charge stays there, held at the membrane by what
+   * is beyond it. If on the side it comes to a mark that draws it lies open, it lies down beside that one instead.
+   * One that lay beside a mark and goes leaves that mark open again. A mark of its own charge on the side it leaves is
+   * what it was the other half of, and goes with it.
+   * `over`: when it goes through, at `x`; what it leaves is made there and then, and is drawn to its place from there.
+   * `only` −1: to the left of `x` only (what comes out under an ATP synthase, whose head takes up the right).
+   * Null: it has no charge, or there is no room.
    */
-  chargeAcross(comp: string[], from: Vec, x: number, to: 'outside' | 'inside', gone: number, over: number): Vec | null {
-    if (!this.weight || componentCharge(this.w, comp) <= 0) return null;
+  chargeAcross(comp: string[], x: number, to: 'outside' | 'inside', over: number, only: 0 | -1 = 0): Vec | null {
+    const q = componentCharge(this.w, comp);
+    if (!this.weight || !q) return null;
     const m = this.stage.membrane!;
     const r = Math.max(...comp.map((id) => element(this.w.atoms.get(id)!.el).r));
-    const [near, off] = to === 'inside' ? [m.y1, 1] : [m.y0, -1];
+    const [near, off, face] = to === 'inside' ? [m.y1, 1, m.y0] : [m.y0, -1, m.y1];
+    const ROW = 58;
     const left = (this.w.left ??= []);
-    const open = left.filter((l) => !l.with && (l.y - near) * off > 0).sort((p, q) => Math.abs(p.x - x) - Math.abs(q.x - x))[0];
-    if (open) {
-      open.with = comp[0];
-      return { x: open.x, y: open.y + off * (20 + r) };
-    }
-    const back = to === 'inside' ? m.y0 - 17 : m.y1 + 17;
+    const news = (this.A.left ??= []);
+    const plus = q < 0;
+    const beyond = (l: { y: number }) => (l.y - near) * off > 0;
+    const row = (l: { y: number }) => Math.round((Math.abs(l.y - (beyond(l) ? near : face)) - 17) / ROW);
+    const nearest = (list: LeftBehind[]) => list.filter((l) => !only || l.x < x).sort((p, s) => Math.abs(p.x - x) - Math.abs(s.x - x))[0];
+    // (Not over one that rests there already, nor past the head of an ATP synthase or in the way of what comes round it.)
+    const rests = [...this.w.atoms.values()].filter((a) => !a.gone && !a.crowd && !comp.includes(a.id));
     const wide = { channel: 36, pump: 52, synthase: WHEEL + 13 };
-    const free = (at: number) => at > 40 && at < this.stage.width - 40 && this.w.proteins.every((p) => Math.abs(p.x - at) > wide[p.kind] + 14) &&
-      left.every((l) => Math.abs(l.x - at) > Math.max(26, 2 * r + 2)) && !this.inEnzyme({ x: at, y: back + 24 }, 12);
-    let slot: number | undefined;
-    for (let d = 68; d < this.stage.width && slot === undefined; d += 9) slot = [x + d, x - d].find(free);
-    if (slot === undefined) return null;
-    const id = `left${left.length + 1}`;
-    const goal = { x: slot, y: back };
-    left.push({ id, ...goal });
-    const end = Math.min(1, over + 0.75 / this.secs);
-    const come = drawn(dist(from, goal));
-    (this.A.left ??= []).push({ id, from: gone, keys: [{ t: 0, ...from }, ...Array.from({ length: 61 }, (_, i) => ({ t: over + ((end - over) * i) / 60, ...lerpV(from, goal, come(i / 60)) })), ...(end < 1 ? [{ t: 1, ...goal }] : [])] });
-    return { x: slot, y: near + off * (14 + r) };
+    const place = (at: number, k: number): Vec => ({ x: at, y: near + off * (14 + r + ROW * k) });
+    const open = (at: number, k: number) => at > 40 && at < this.stage.width - 40 && (!only || at < x) &&
+      this.w.proteins.every((p) => (k > 0 && p.kind !== 'synthase') || Math.abs(p.x - at) > wide[p.kind] + 14) &&
+      this.w.proteins.every((p) => p.kind !== 'synthase' || Math.abs(p.x - x) < 40 || (p.x - x) * (p.x - at) > 0) &&
+      !this.inEnzyme(place(at, k), 50) && rests.every((a) => dist(a, place(at, k)) > element(a.el).r + r + 6);
+    const search = (from: number, first: number, good: (at: number, k: number) => boolean): { at: number; k: number } | null => {
+      for (let k = 0; k < 3; k++) for (let d = first; d < this.stage.width; d += 3) for (const at of [from + d, from - d]) if (good(at, k)) return { at, k };
+      return null;
+    };
+    const mine = left.filter((l) => l.with && comp.includes(l.with));
+    for (const l of mine) l.with = undefined;
+    let goal: Vec | null = null;
+    for (let i = 0; i < Math.abs(q); i++) {
+      const was = mine.shift();
+      const drawing = left.filter((l) => beyond(l) && !l.with && !!l.plus === plus);
+      const draws = nearest(drawing) ?? drawing[0];
+      if (draws) {
+        draws.with = comp[0];
+        // (One that it cannot get to makes up for it from where it is.)
+        if (!only || draws.x < x) goal ??= { x: draws.x, y: draws.y + off * (20 + r) };
+        // (The one that had left that mark has now lost its other half, and has the one that this leaves open.)
+        if (was && draws.by && this.w.atoms.has(draws.by) && !left.some((l) => l.with === draws.by)) was.with = draws.by;
+        continue;
+      }
+      if (was) {
+        was.by = comp[0];
+        const at = search(was.x, 0, open);
+        if (at) goal ??= place(at.at, at.k);
+        continue;
+      }
+      const half = nearest(left.filter((l) => !beyond(l) && !l.with && !!l.plus !== plus));
+      if (half) {
+        left.splice(left.indexOf(half), 1);
+        const same = news.find((n) => n.id === half.id);
+        if (same) same.to = Math.max(same.from, over);
+        else {
+          const a = Math.max(0, over - 0.7 / this.secs), come = drawn(Math.abs(half.x - x)), end = { x, y: half.y };
+          news.push({ id: half.id, plus: half.plus, from: 0, to: over, keys: [{ t: 0, x: half.x, y: half.y }, ...Array.from({ length: 41 }, (_, k) => ({ t: a + ((over - a) * k) / 40, ...lerpV(half, end, come(k / 40)) }))] });
+        }
+        const other = half.by && !left.some((l) => l.with === half.by) ? this.w.atoms.get(half.by) : undefined;
+        if (other) goal ??= { x: other.x, y: other.y + off * (element(other.el).r + r + 8) };
+        continue;
+      }
+      const slot = search(x, 30, (at, k) => open(at, k) && !this.inEnzyme({ x: at, y: face - off * (41 + ROW * k) }, 50) &&
+        left.every((l) => Math.abs(l.x - at) > Math.max(26, 2 * r + 2) || row(l) !== k));
+      if (!slot) continue;
+      const id = `left${1 + Math.max(0, ...[...left, ...news].map((l) => parseInt(l.id.slice(4), 10)))}`;
+      const [mouth, at] = [{ x, y: face - off * 17 }, { x: slot.at, y: face - off * (17 + ROW * slot.k) }];
+      left.push({ id, ...at, by: comp[0], ...(plus ? { plus } : {}) });
+      const end = Math.min(1, over + 0.75 / this.secs), come = drawn(dist(mouth, at));
+      news.push({ id, plus: plus || undefined, from: over, keys: [{ t: 0, ...mouth }, ...Array.from({ length: 61 }, (_, k) => ({ t: over + ((end - over) * k) / 60, ...lerpV(mouth, at, come(k / 60)) })), ...(end < 1 ? [{ t: 1, ...at }] : [])] });
+      goal ??= place(slot.at, slot.k);
+    }
+    return goal;
+  }
+
+  /** The last of the way to a place along the membrane (chargeAcross): over those that lie there already, and down to it from the open water. */
+  landing(from: Vec, goal: Vec): Vec[] {
+    if (Math.abs(goal.x - from.x) < 44) return [from, goal];
+    const m = this.stage.membrane!, side = this.region(goal.y < m.y0 ? m.outside : m.inside);
+    const y = clamp(goal.y + (goal.y < m.y0 ? -48 : 48), side.y + 20, side.y + side.h - 20);
+    return rounded([from, { x: lerp(from.x, goal.x, 0.22), y }, { x: goal.x, y }, goal], 1);
+  }
+
+  /** Several that go through side by side, at `xs`: their places are dealt out so that their ways do not cross. */
+  dealt(comps: string[][], xs: number[], goals: (Vec | null)[]): (Vec | null)[] {
+    if (goals.some((g) => !g)) return goals;
+    const byX = (v: number[]) => v.map((_, i) => i).sort((p, q) => v[p] - v[q]);
+    const from = byX(xs), to = byX(goals.map((g) => g!.x));
+    const out: (Vec | null)[] = [];
+    const gets = new Map<string, string>();
+    from.forEach((who, i) => { out[who] = goals[to[i]]; gets.set(comps[to[i]][0], comps[who][0]); });
+    for (const l of this.w.left ?? []) {
+      if (l.with) l.with = gets.get(l.with) ?? l.with;
+      if (l.by) l.by = gets.get(l.by) ?? l.by;
+    }
+    return out;
+  }
+
+  leads = new Map<string, number>();
+  /** How much later (s) the electrons of a pump come because the first three they are to carry have to come from far. */
+  leadOf(p: { name: string; x: number }, formula: string, n: number): number {
+    const key = `${this.A.index} ${p.name}`;
+    if (!this.leads.has(key)) {
+      const low = { x: p.x, y: this.stage.membrane!.y1 - 12 };
+      this.leads.set(key, Math.max(0, ...this.onSide(formula, 'inside', p.x).slice(0, Math.min(3, n)).map((c, i) => dist(centerOf(this.w, c), low) / 260 - 0.6 - 0.16 * i)));
+    }
+    return this.leads.get(key)!;
+  }
+
+  /** How long a step lasts in which H+ go through a pump with electrons or through an ATP synthase: as long as the longest of its commands. */
+  throughSecs(own: number): number {
+    const others = this.stepCmds.map((c) => {
+      const a = c.args, many = /^\d+$/.test(a[0] ?? '');
+      if (c.op === 'cross' && this.w.proteins.find((p) => p.name === a[a.indexOf('via') + 1])?.kind === 'synthase') return WHEEL_SECS(many ? clamp(parseInt(a[0], 10), 1, MOST) : 1);
+      const pump = c.op === 'pump' && a.includes('by') ? this.w.proteins.find((p) => p.name === a[0]) : undefined;
+      if (pump && a[2]) return CARRY_SECS(parseInt(a[1], 10) || 0) + this.leadOf(pump, a[2], parseInt(a[1], 10) || 0);
+      return 0;
+    });
+    return Math.max(this.durationOverride ?? 0, own, ...others);
   }
 
   /**
    * pump e 6 H+ out by e- : electrons go through the protein, two at a time. They are −: three + are drawn to
    * each pair, and go up with it. Above, the pair is handed on along the membrane, and the + are let go.
    */
-  carriedOut(p: { x: number }, g: { n: number; f: string }): void {
+  carriedOut(p: { name: string; x: number }, g: { n: number; f: string }): void {
     const m = this.stage.membrane!;
     const list = this.onSide(g.f, 'inside', p.x);
     if (list.length < g.n) this.fail(`안쪽에 ${g.f}이(가) ${list.length}개뿐이에요. ${g.n}개가 필요해요.`);
     const rounds = Math.ceil(g.n / 3);
-    const EACH = 2.1;
-    this.durationOverride = rounds * EACH + 1.7;
-    const at = (s: number) => s / this.secs;
     const low = { x: p.x, y: m.y1 - 12 }, high = { x: p.x, y: m.y0 + 10 };
+    const lead = this.leadOf(p, g.f, g.n);
+    this.durationOverride = this.throughSecs(CARRY_SECS(g.n) + lead);
+    const at = (s: number) => s / this.secs;
     for (let k = 0; k < rounds; k++) {
-      const s0 = k * EACH, up = s0 + 1.75;
+      const s0 = lead + k * CARRY_EACH, up = s0 + 1.75;
       const start = { x: p.x - 66, y: m.y1 + 150 };
       const keys: Keyframe[] = [];
       const go = (from: Vec, to: Vec, a: number, b: number, law: (u: number) => number) => {
@@ -5378,15 +5573,18 @@ class Ctx {
       const away = { x: p.x + 96, y: high.y + 22 };
       go(high, away, up + 0.75, up + 1.35, flung(100, 0.6));
       (this.A.carriers ??= []).push({ from: at(s0 + 0.1), to: at(up + 1.35), keys });
-      list.slice(k * 3, Math.min(g.n, k * 3 + 3)).forEach((comp, i) => {
-        const c = centerOf(this.w, comp);
-        this.detach(comp);
-        const off = [{ x: -23, y: 2 }, { x: 23, y: 2 }, { x: 0, y: 21 }][i];
+      const three = list.slice(k * 3, Math.min(g.n, k * 3 + 3));
+      const offs = [{ x: -23, y: 2 }, { x: 23, y: 2 }, { x: 0, y: 21 }];
+      const starts = three.map((comp) => centerOf(this.w, comp));
+      three.forEach((comp) => this.detach(comp));
+      const goals = this.dealt(three, three.map((_, i) => offs[i].x), three.map((comp, i) => this.chargeAcross(comp, p.x + offs[i].x, 'outside', at(up + 0.12))));
+      three.forEach((comp, i) => {
+        const off = offs[i], c = starts[i];
         const caught = s0 + 1.15 + 0.16 * i;
         this.toMouth(comp, c, { x: p.x + off.x * 0.6, y: m.y1 + 34 }, add(low, off), at(caught - 0.55), at(caught));
-        const free = this.chargeAcross(comp, c, p.x, 'outside', at(Math.max(0.05, caught - 0.5)), at(up + 0.75)) ?? this.crossPath(c, p.x, 'outside')[4];
         this.moveGroup(comp, add(low, off), [add(low, off), add(high, off)], 0, at(up), at(up + 0.6), 1, rise);
-        this.moveGroup(comp, add(high, off), [add(high, off), { x: p.x + off.x * 1.3, y: m.y0 - 34 - 9 * i }, free], 0, at(up + 0.75 + 0.05 * i), Math.min(1, at(up + 1.7)), 1, 'push');
+        const free = goals[i], out = { x: p.x + off.x * 1.3, y: m.y0 - 34 - 9 * i };
+        this.moveGroup(comp, add(high, off), [add(high, off), ...(free ? this.landing(out, free) : [out, this.crossPath(c, p.x, 'outside')[4]])], 0, at(up + 0.75 + 0.05 * i), Math.min(1, at(up + 1.7)), 1, 'push');
         comp.forEach((id) => this.causalMotion.add(id));
         this.focusMol(comp);
       });
@@ -5406,8 +5604,10 @@ class Ctx {
     const mouth = { x: p.x + seenAt(IN).x, y: m.y0 - 34 }, mid = (m.y0 + m.y1) / 2, out = p.x + seenAt(OUT).x;
     const list = this.onSide('H+', 'outside', mouth.x);
     if (list.length < n) this.fail(`막 위쪽에 H+가 ${list.length}개뿐이에요. ${n}개가 필요해요.`);
+    if (this.A.turns?.some((x) => x.name === p.name)) this.fail(`한 단계에서 ${p.name}(으)로 가는 cross는 한 번만 적어요. 개수를 늘려 주세요. 예: cross 6 H+ via ${p.name}`);
+    if (p.holds && [p.holds.wall, p.holds.axle].some((id) => this.A.tracks.has(id))) this.fail('주머니에 넣는 것(bind), 바퀴를 돌리는 것(cross), 잇는 것(condensation)은 단계를 나누어 적어 주세요.');
     const EACH = 1.15;
-    this.durationOverride = 1.5 + EACH * n + 1.1;
+    this.durationOverride = this.throughSecs(WHEEL_SECS(n));
     const secs = this.secs, at = (s: number) => Math.min(1, s / secs);
     const from = p.turn ?? 0;
     const turns = { name: p.name, from, at: Array.from({ length: n }, (_, i) => at(1.5 + EACH * i)) };
@@ -5427,8 +5627,8 @@ class Ctx {
       }
       for (const id of comp) Object.assign(this.w.atoms.get(id)!, { x: out, y: mid });
       const below = { x: out, y: m.y1 + 23 };
-      const goal = this.chargeAcross(comp, c, p.x - 100, 'inside', t0 - 0.5 / secs, t1) ?? this.crossPath(c, p.x - 200, 'inside', 90)[4];
-      this.moveGroup(comp, { x: out, y: mid }, rounded([{ x: out, y: mid }, below, { x: p.x - 104, y: m.y1 + 27 }, { x: Math.min(p.x - 130, lerp(p.x - 110, goal.x, 0.5)), y: m.y1 + 74 }, { x: goal.x, y: goal.y + 26 }, goal], 1), 0, t1, Math.min(1, t1 + 1.25 / secs), 1, 'push');
+      const goal = this.chargeAcross(comp, mouth.x, 'inside', t0 + 0.1 / secs, -1) ?? this.crossPath(c, p.x - 200, 'inside', 60)[4];
+      this.moveGroup(comp, { x: out, y: mid }, rounded([{ x: out, y: mid }, below, { x: p.x - 106, y: m.y1 + 27 }, { x: Math.min(p.x - 122, lerp(p.x - 118, goal.x, 0.3)), y: m.y1 + 88 }, { x: goal.x, y: Math.max(m.y1 + 82, goal.y + 34) }, goal], 1), 0, t1, Math.min(1, t1 + 1.25 / secs), 1, 'push');
       comp.forEach((id) => this.causalMotion.add(id));
       this.focusMol(comp);
     });
@@ -5460,7 +5660,7 @@ class Ctx {
     const c = centerOf(this.w, one);
     const inside = this.region(m.inside);
     const goal = { x: clamp(c.x + 50, inside.x + 190, inside.x + inside.w - 190), y: (press.floor + inside.y + inside.h) / 2 + 14 };
-    this.moveGroup(one, c, [c, { x: c.x + 14, y: press.floor + 20 }, goal], 0, open + 0.25 / secs, 1, 1, gentle);
+    this.moveGroup(one, c, [c, { x: c.x, y: press.floor + 34 }, goal], 0, open + 0.25 / secs, 1, 1, gentle);
     one.forEach((id) => this.causalMotion.add(id));
     this.focusMol(one);
     p.holds = undefined;
@@ -5491,6 +5691,7 @@ class Ctx {
     const p = this.proteinNamed(a[3]);
     if (p.kind !== 'synthase') this.fail(`${p.name}은(는) ATP 합성 효소가 아니에요.`);
     if (p.holds) this.fail(`${p.name}의 주머니에는 이미 분자가 들어 있어요.`);
+    if (this.A.turns?.some((x) => x.name === p.name)) this.fail('주머니에 넣는 것(bind), 바퀴를 돌리는 것(cross), 잇는 것(condensation)은 단계를 나누어 적어 주세요.');
     const A = this.atom(a[0]), B = this.atom(a[1]);
     const oh = this.groupOH(A);
     const h = neighbors(this.w, B).map((x) => this.w.atoms.get(x.id)!).find((x) => x.el === 'H');
@@ -6329,7 +6530,17 @@ class Ctx {
     const throwers: { ids: string[]; at: Vec; dir: Vec }[] = [];
     for (const d of this.drift) {
       const c = centerOf(this.w, d.ids);
-      const delta = scale(norm(sub(c, d.from)), d.far ?? 60);
+      let delta = scale(norm(sub(c, d.from)), d.far ?? 60);
+      // (Not into an enzyme, and not out of the picture: then it goes off as near to that way as it can.)
+      const outside = (v: Vec) => Math.max(0, ...d.ids.map((id) => {
+        const p = add(this.w.atoms.get(id)!, v), r = element(this.w.atoms.get(id)!.el).r + 8;
+        return Math.max(r - p.x, p.x + r - this.stage.width, r - p.y, p.y + r - this.stage.height);
+      }));
+      const barred = (v: Vec) => (!this.inEnzyme(c, 12) && this.inEnzyme(add(c, v), 12)) || outside(v) > Math.max(0, outside({ x: 0, y: 0 }));
+      if (this.weight && barred(delta)) {
+        const turned = Array.from({ length: 24 }, (_, i) => rotate(delta, ((i % 2 ? -1 : 1) * (1 + (i >> 1)) * Math.PI) / 12)).find((v) => !barred(v));
+        if (turned) delta = turned;
+      }
       if (this.weight) {
         // What it was thrown off by: the molecule that has the atom its own were bonded to.
         const left = d.ids.flatMap((id) => (before.atoms.has(id) ? neighbors(before, id) : [])).map((n) => n.id).find((id) => !d.ids.includes(id) && this.w.atoms.has(id));
@@ -6338,15 +6549,14 @@ class Ctx {
       // (One event: what the reaction lets go is thrown off as it happens, not after everything has settled.)
       const t0 = event ? c0 + 0.015 : Math.max(c1, A.phase?.b1 ?? 0);
       const formedAt = new Map(d.ids.map((id) => [id, { x: this.w.atoms.get(id)!.x, y: this.w.atoms.get(id)!.y }]));
-      const easing = this.eased.some((e) => d.ids.includes(e.id));
       for (const id of d.ids) {
         const at = this.w.atoms.get(id)!;
         const formed = { x: at.x, y: at.y };
         const tr = (A.tracks.get(id) ?? [{ t: 0, ...formed }]).filter((k) => k.t < t0);
         const leave = this.weight ? flung(d.far ?? 60, (1 - t0) * A.duration) : this.tangible ? pushed : gentle;
         const sw = swinging.get(id);
-        // (Its atoms may still be going round to make room: it is thrown off all the same, and they go on.)
-        const own = easing && !sw ? A.tracks.get(id)?.map((k) => ({ ...k })) : undefined;
+        // (Its atoms may still be turning, or going round to make room: it is thrown off all the same, and they go on.)
+        const own = event && this.weight && !sw ? A.tracks.get(id)?.map((k) => ({ ...k })) : undefined;
         const Of = sw ? formedAt.get(sw.oxygen) ?? formed : formed;
         const n = sw || own ? 240 : 80;
         for (let i = 0; i <= n; i++) {
@@ -7124,6 +7334,12 @@ function pulled(u: number, give: number): number {
 const NEAR_GAP = 64;
 /** How far (px) the lightest body mills about before a pull takes hold of it. */
 const MILL = 5;
+/** The most that `cross` takes through at a time: a full turn of the wheel of an ATP synthase. */
+const MOST = GROOVES;
+/** How long (s) three H+ that go out with a pair of electrons take, and all of n of them; and n that go through an ATP synthase. */
+const CARRY_EACH = 2.1;
+const CARRY_SECS = (n: number) => Math.ceil(n / 3) * CARRY_EACH + 1.7;
+const WHEEL_SECS = (n: number) => 2.6 + 1.15 * n;
 /** Between two of the five that are round an atom while a fifth comes in beside its four (besideBond). */
 const FIFTH = (2 * Math.PI) / 5;
 /** The part of a meeting's time by which the two have turned to face each other (well before they meet). */

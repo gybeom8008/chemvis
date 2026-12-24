@@ -1387,13 +1387,14 @@ export function drawPairs(inp: PairsInput): PairsOutput {
    * pressed flat, the more the nearer they are. It is the opposite of being sucked, by the same law of distance.
    */
   const press = () => {
-    for (const { a, b } of step?.pushes ?? []) for (const [x, y] of [[a, b], [b, a]]) {
+    for (const { a, b, held, ends } of step?.pushes ?? []) for (const [x, y] of [[a, b], [b, a]]) {
       const [px, py] = [pos.get(x), pos.get(y)];
       if (!px || !py) continue;
       const want = angOf(px, py);
       const seat = (seats.get(x) ?? []).filter((s) => s.body && s.n === 2).sort((p, q) => angDist(p.ang, want) - angDist(q.ang, want))[0];
       if (!seat?.body || suckedBy.has(seat.body) || angDist(seat.ang, want) > 1) continue;
-      const f = smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1)) * clamp(20 / Math.max(20, dist(seat.c, py) - R(y)), 0, 1);
+      const on = smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1));
+      const f = (ends ? 1 - on : held ? 1 : on) * clamp(20 / Math.max(20, dist(seat.c, py) - R(y)), 0, 1);
       const { foot, end, w, edge, fill, dots } = seat.body;
       const u = fromAngle(seat.ang);
       const to = add(foot, scale(u, Math.max(1, dist(foot, end) - 5.5 * f)));

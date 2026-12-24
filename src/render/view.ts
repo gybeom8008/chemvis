@@ -114,7 +114,7 @@ export class StageView {
   private svg: SVGSVGElement;
   private bg: SVGGElement;
   /** Names of the stage's parts written at its left edge (물(액체), 공기): they keep inside the view. */
-  private edgeLabels: { el: SVGTextElement; x: number }[] = [];
+  private edgeLabels: { el: SVGTextElement; x: number; y: number }[] = [];
   private dyn: SVGGElement;
   private tl: Timeline | null = null;
   private boxes: Box[] = [];
@@ -161,7 +161,7 @@ export class StageView {
     this.svg.dataset.stage = st.name;
     this.bg.innerHTML = (opt.bleed ? pastEdges(tl) : '') + st.background();
     // (A stage drawn without a page, as in the unit tests, has no elements to look through.)
-    this.edgeLabels = [...(this.bg.querySelectorAll?.<SVGTextElement>('text.bg-label:not([text-anchor])') ?? [])].map((el) => ({ el, x: +el.getAttribute('x')! }));
+    this.edgeLabels = [...(this.bg.querySelectorAll?.<SVGTextElement>('text.bg-label:not([text-anchor])') ?? [])].map((el) => ({ el, x: +el.getAttribute('x')!, y: +el.getAttribute('y')! }));
     this.collective = tl.steps.some((s) => s.tally.length > 0);
     this.actors = tl.steps.map((step) => stepActors(step));
     this.boxes = tl.steps.map((step, k) => this.stepBox(step, this.actors[k]));
@@ -469,12 +469,13 @@ export class StageView {
         if (p.kind === 'synthase') out.push(synthase(`${this.uid}-${p.name}`, p.x, mb, turns ? turnAt(turns, t, step!.duration) : p.turn ?? 0));
         else out.push(p.kind === 'pump' ? pumpBody(p.x, mb) : channel(p.x, mb));
       }
-      // What each + that was carried out has left behind.
+      // What each charged particle that went through has left behind (or takes with it).
       const news = step?.left ?? [];
-      for (const l of after.left ?? []) {
-        const n = news.find((x) => x.id === l.id);
-        if (n && t < n.from) continue;
-        out.push(leftBehind(n ? trackAt(n.keys, t) : l, n ? smooth(clamp(((t - n.from) * step!.duration) / 0.4, 0, 1)) : 1));
+      for (const l of after.left ?? []) if (!news.some((x) => x.id === l.id)) out.push(leftBehind(l, 1, l.plus));
+      for (const n of news) {
+        if (t < n.from || (n.to !== undefined && t >= n.to)) continue;
+        const [come, go] = [n.from > 0 ? ((t - n.from) * step!.duration) / 0.2 : 1, n.to === undefined ? 1 : ((n.to - t) * step!.duration) / 0.25];
+        out.push(leftBehind(trackAt(n.keys, t), smooth(clamp(Math.min(come, go), 0, 1)), n.plus));
       }
       for (const c of step?.carriers ?? []) {
         if (t < c.from || t > c.to) continue;
@@ -972,6 +973,8 @@ export class StageView {
       const baseBonds = [...step.after.bonds.values()].filter((b) => b.order > 0);
       const baseAtoms = [...step.after.atoms.values()];
       const placed: Box[] = [];
+      // (Nor over the names of the stage's parts.)
+      const names = this.edgeLabels.map(({ el, x, y }) => ({ x: Math.max(x, view.x + view.w * 0.018), y: y - 18, w: textWidth(el.textContent ?? '', 18), h: 24 }));
       const obstacles = baseAtoms.map((a) => ({ p: basePos.get(a.id)!, r: element(a.el).r + 6, w: a.crowd ? 12 : 60 }));
       step.notes.forEach((nt, i) => {
         const target = this.notePoint(nt.target, pos, bonds, atoms);
@@ -990,7 +993,7 @@ export class StageView {
             const at = step.after.atoms.get(nt.target.id);
             if (at && opt.lens.charge && formalCharge(step.after, at) !== 0) avoid = stableFreeAngle(step.after, at.id, basePos);
           }
-          const b = placeNote(base, nt.text, view, nfs, avoid, placed, obstacles);
+          const b = placeNote(base, nt.text, view, nfs, avoid, [...names, ...placed], obstacles);
           off = { dx: b.x - base.x, dy: b.y - base.y };
           this.notePlace.set(key, off);
         }

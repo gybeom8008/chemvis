@@ -76,7 +76,7 @@ export interface World {
   plate: Record<string, number>;
   /** Membrane proteins (membrane stage). */
   proteins: Protein[];
-  /** What each + that has gone through the membrane has left behind: a −, held at the membrane by the + beyond it. */
+  /** What each charged particle that has gone through the membrane has left behind: the opposite charge, held at the membrane by what is beyond it. */
   left?: LeftBehind[];
 }
 
@@ -84,8 +84,12 @@ export interface LeftBehind {
   id: string;
   x: number;
   y: number;
-  /** The + that has come back in and lies beside it (an atom of it). */
+  /** It is a + (left by a −). */
+  plus?: boolean;
+  /** The particle that has come and lies beside it (an atom of it): the two make up for each other. */
   with?: string;
+  /** The particle that left it (an atom of it). */
+  by?: string;
 }
 
 export interface Protein {

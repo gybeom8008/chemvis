@@ -129,12 +129,94 @@ describe('a phosphate that is joined or cut', () => {
     expect(angs).toHaveLength(5);
     angs.forEach((a, i) => expect(Math.abs((i ? a - angs[i - 1] : a + 360 - angs[4]) - 72)).toBeLessThan(4));
     const all = [...component(s.before, P), ...component(s.before, come)];
+    const over: string[] = [];
     for (const t of times) {
-      if (t < 0.36) continue;
       for (const [i, a] of all.entries()) for (const b of all.slice(i + 1)) {
         const [x, y] = [at(s, a, t), at(s, b, t)], r = element(s.before.atoms.get(a)!.el).r + element(s.before.atoms.get(b)!.el).r;
-        expect(Math.hypot(x.x - y.x, x.y - y.y), `${a} and ${b} at ${t}`).toBeGreaterThan(r * 0.8);
+        if (Math.hypot(x.x - y.x, x.y - y.y) < r * 0.8) over.push(`${a} and ${b} at ${t}`);
       }
     }
+    expect(over).toEqual([]);
+  });
+});
+
+describe('the charge left at a membrane is the charge that has gone', () => {
+  const M = 'scene "s"\nstage membrane\n';
+  /** By how much the charge of a side has changed since the start, and the open marks on it. */
+  const sides = (tl: Timeline) => {
+    const m = tl.stage.membrane!, mid = (m.y0 + m.y1) / 2;
+    const net = (w: World, out: boolean) => {
+      const seen = new Set<string>();
+      let q = 0;
+      for (const a of w.atoms.values()) {
+        if (a.gone || seen.has(a.id)) continue;
+        const c = component(w, a.id);
+        c.forEach((x) => seen.add(x));
+        if (c.reduce((s, x) => s + w.atoms.get(x)!.y, 0) / c.length < mid === out) q += componentCharge(w, c);
+      }
+      return q;
+    };
+    return tl.steps.map((s) => [false, true].map((out) => ({
+      gone: net(s.after, out) - net(tl.initial, out),
+      marks: (s.after.left ?? []).filter((l) => !l.with && l.y < mid === out).reduce((n, l) => n + (l.plus ? 1 : -1), 0),
+    })));
+  };
+  const agree = (tl: Timeline, want: number[]) => {
+    const all = sides(tl);
+    expect(all.map(([inside]) => inside.gone)).toEqual(want);
+    // (What came shows itself; a mark stands for what is missing.) On neither side do the marks say another charge than has gone.
+    for (const [a, b] of all) expect(a.marks + b.marks).toBe([a, b].reduce((n, s) => n + (s.marks ? s.gone : 0), 0));
+    for (const [a, b] of all) if (a.gone) expect(a.marks !== 0 || b.marks !== 0).toBe(true);
+  };
+
+  it('when an ion goes out again after it has come in', () => {
+    agree(run(`${M}protein p = pump at 300\nprotein k = channel K+ at 650\nplace Na+ in inside x3\nplace K+ in outside x2\nstep "1"\n  pump p 3 Na+ out 2 K+ in\nstep "2"\n  cross K+ via k\nstep "3"\n  cross K+ via k\n`), [-1, -2, -1]);
+    agree(run(`${M}protein k = channel K+ at 500\nmol k1 = K+ at 500,500\nstep "1"\n  cross k1 via k\nstep "2"\n  cross k1 via k\nstep "3"\n  cross k1 via k\n`), [-1, 0, -1]);
+  });
+  it('when it carries two charges, and when it is a − that goes', () => {
+    agree(run(`${M}protein c = channel Ca2+ at 500\nplace Ca2+ in outside x3\nstep "1"\n  cross Ca2+ via c\nstep "2"\n  cross Ca2+ via c\n`), [2, 4]);
+    agree(run(`${M}protein n = channel Na+ at 300\nprotein c = channel Cl- at 650\nplace Na+ in outside x2\nplace Cl- in outside x2\nstep "1"\n  cross Na+ via n\nstep "2"\n  cross Cl- via c\nstep "3"\n  cross Cl- via c\n`), [1, 0, -1]);
+  });
+  it('and none that has gone comes back in the same step', () => {
+    agree(run(`${M}protein k = channel K+ at 500\nplace K+ in inside x6\nstep "1"\n  cross 5 K+ via k\n`), [-5]);
+    expect(compile(`${M}protein k = channel K+ at 500\nplace K+ in inside x2\nplace K+ in outside x1\nstep "1"\n  cross 3 K+ via k\n`, compileOptions('pairs')).errors).toHaveLength(1);
+  });
+  it('it comes to be where and when the ion goes through', () => {
+    for (const id of ['mitochondria', 'root']) for (const s of run(example(id)).steps) for (const l of s.left ?? []) {
+      const by = s.after.left!.find((x) => x.id === l.id)!.by!;
+      const [mark, ion] = [trackAt(l.keys, l.from), at(s, by, l.from)];
+      expect(Math.abs(mark.x - ion.x), `${id}: ${l.id}`).toBeLessThan(30);
+      expect(Math.abs(mark.y - ion.y), `${id}: ${l.id}`).toBeLessThan(110);
+    }
+  });
+});
+
+describe('what an author may write with an ATP synthase', () => {
+  const ex = example('mitochondria');
+  it('wherever it stands, no H+ that comes out of it goes through its head', () => {
+    for (const [pump, x] of [[130, 340], [150, 380], [170, 440], [170, 590]]) {
+      const tl = run(ex.replace('pump at 170', `pump at ${pump}`).replace('synthase at 440', `synthase at ${x}`));
+      const box = pressOf(x, tl.stage.membrane!).box;
+      for (const s of tl.steps) for (const id of s.after.atoms.keys()) {
+        if (!id.startsWith('H+')) continue;
+        const through = times.filter((t) => { const p = at(s, id, t); return p.x > box.x && p.x < box.x + box.w && p.y > box.y && p.y < box.y + box.h; });
+        expect(through, `${id} at ${x}`).toEqual([]);
+      }
+    }
+  });
+  it('the water that cuts the ATP is in the picture all the way', () => {
+    const tl = run(ex), s = tl.steps[6];
+    for (const id of component(s.after, named(tl.initial, 'p', 'P'))) {
+      const r = element(s.after.atoms.get(id)!.el).r;
+      expect(Math.max(...times.map((t) => at(s, id, t).y)), id).toBeLessThan(tl.stage.height - r);
+    }
+  });
+  it('it is told what is missing', () => {
+    const base = 'stage mito\nprotein a = synthase at 440\nplace H+ in outside x9\nmol p = H2PO4- at 330,548\nmol d = ADP at 700,548\n';
+    const say = (steps: string) => { const r = compile(base + steps, compileOptions('pairs')); return [...r.errors, ...r.warnings].map((x) => x.message).join(' '); };
+    expect(say('step "1"\n  bind p.P d.O7 to a\n  cross 3 H+ via a\n')).toContain('단계를 나누어');
+    expect(say('step "1"\n  bind p.P d.O7 to a\nstep "2"\n  cross 3 H+ via a\n  condensation p.P d.O7\n')).toContain('단계를 나누어');
+    expect(say('step "1"\n  cross 6 H+ via a\nstep "2"\n  bind p.P d.O7 to a\nstep "3"\n  cross 3 H+ via a\nstep "4"\n  condensation p.P d.O7\n')).toContain('3개 더');
+    expect(say('step "1"\n  cross 2 H+ via a\n  cross 1 H+ via a\n')).toContain('한 번만');
   });
 });

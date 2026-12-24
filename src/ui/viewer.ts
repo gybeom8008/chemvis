@@ -207,7 +207,7 @@ export class Viewer {
 
   private legendNow(): string {
     const s = this.settings;
-    return s.style === 'lines' ? legendHtml(this.tl, s.lens) : pairsLegendHtml(s.palette ?? 'red-positive', s.heat !== false);
+    return s.style === 'lines' ? legendHtml(this.tl, s.lens) : pairsLegendHtml(s.palette ?? 'red-positive', s.heat !== false, this.tl);
   }
 
   /** The legend beside the stage, for the scene and settings as they are now. */

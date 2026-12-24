@@ -151,24 +151,25 @@ describe('charge goes through an atom with the electrons', () => {
   });
 
   it('never jumps from one frame to the next', () => {
-    for (const key of ['t/neutralization', 't/substitution', 't/condensation', 'x/limestone', 'x/mitochondria', 't/addition']) {
+    for (const key of ['t/neutralization', 't/substitution', 't/condensation', 'x/limestone', 'x/mitochondria', 't/addition', 't/ionic', 't/redox']) {
       const tl = scene(key), draw = drawer(tl);
       tl.steps.forEach((s, k) => {
-        if (!s.slow?.length || s.stages || !breaks(s).length) return;
-        const [from, to] = [s.slow[0].from, s.slow.at(-1)!.to];
-        const n = Math.round(s.slow.reduce((sum, x) => sum + x.seconds, 0) * 60);
-        let last = new Map<string, number[]>();
-        for (let i = 0; i <= n; i++) {
-          const html = draw(k, from + ((to - from) * i) / n);
-          const now = new Map<string, number[]>();
-          for (const id of new Set(movesOf(s).flatMap((m) => [m.src.a, m.src.b, m.dst.a, m.dst.b].filter((x): x is string => !!x)))) {
-            const g = across(html, id);
-            const flat = html.match(new RegExp(`data-id="${id}"[^>]*style="fill:color-mix\\(in srgb, var\\(--q-(pos|neg)\\) (\\d+)%`));
-            now.set(id, g ? g.q : [flat ? (flat[1] === 'pos' ? 1 : -1) * +flat[2] : 0]);
-            const mean = (q: number[]) => q.reduce((x, y) => x + y, 0) / q.length;
-            if (last.has(id)) expect(Math.abs(mean(now.get(id)!) - mean(last.get(id)!)), `${key} ${k + 1} ${id} frame ${i}`).toBeLessThan(16);
+        if (!s.slow?.length || s.stages || !(breaks(s).length || s.arrows.some((ar) => ar.kind === 'single' && ar.src?.kind !== 'bond' && ar.dst?.kind === 'atom'))) return;
+        for (const { from, to, seconds } of s.slow) {
+          const n = Math.round(seconds * 60);
+          let last = new Map<string, number[]>();
+          for (let i = 0; i <= n; i++) {
+            const html = draw(k, from + ((to - from) * i) / n);
+            const now = new Map<string, number[]>();
+            for (const id of new Set(movesOf(s).flatMap((m) => [m.src.a, m.src.b, m.dst.a, m.dst.b].filter((x): x is string => !!x)))) {
+              const g = across(html, id);
+              const flat = html.match(new RegExp(`data-id="${id}"[^>]*style="fill:color-mix\\(in srgb, var\\(--q-(pos|neg)\\) (\\d+)%`));
+              now.set(id, g ? g.q : [flat ? (flat[1] === 'pos' ? 1 : -1) * +flat[2] : 0]);
+              const mean = (q: number[]) => q.reduce((x, y) => x + y, 0) / q.length;
+              if (last.has(id)) expect(Math.abs(mean(now.get(id)!) - mean(last.get(id)!)), `${key} ${k + 1} ${id} frame ${i}`).toBeLessThan(16);
+            }
+            last = now;
           }
-          last = now;
         }
       });
     }
@@ -216,6 +217,64 @@ describe('a pouch that is pushed', () => {
   });
 });
 
-it('elements used here are known', () => {
-  expect(element('H').r).toBeGreaterThan(0);
+/** Scripts an AI could write, unlike any scene of the app. */
+const HEAD = 'scene "x"\nstage solution\n';
+const FREE: Record<string, string> = {
+  'two bonds of O2 and two of H2 in one event': 'mol a = H2 at 250,200\nmol b = H2 at 250,400\nmol o = O2 at 420,300\nstep "x"\n  arrow a.H1~a.H2 -> a.H1~o.O1\n  arrow o.O1~o.O2 -> a.H2~o.O1\n  arrow o.O1~o.O2 -> b.H1~o.O2\n  arrow b.H1~b.H2 -> b.H2~o.O2\n',
+  'a transfer while the molecule is moved': 'mol a = HCl at 250,300\nmol w = H2O at 500,300\nstep "x"\n  approach w.O a.H\nstep "x"\n  transfer a.H to w.O\n  move a to left\n',
+  'hydrolysis of an amide': 'mol m = smiles:CC(=O)NC at 320,300\nmol w = H2O at 600,300\nstep "x"\n  approach w.O m.C2\nstep "x"\n  hydrolysis m.C2~m.N\n',
+  'HBr added in one step': 'mol e = C2H4 at 300,300\nmol h = HBr at 525,246\nstep "x"\n  arrow e.C1~e.C2 -> e.C1~h.H\n  arrow h.H~h.Br -> h.Br\n  arrow h.Br:lp -> h.Br~e.C2\n',
+  'phosphate and ADP in water': 'mol p = H2PO4- at 250,300\nmol d = ADP at 600,300\nstep "x"\n  approach d.O7 p.P\nstep "x"\n  condensation p.P d.O7\n',
+};
+const free = Object.entries(FREE).map(([key, src]) => ({ key, tl: load(HEAD + src) }));
+
+describe('in any script', () => {
+  it('a bond that stays keeps its length while others are made and broken', () => {
+    for (const { key, tl } of [...all, ...free]) tl.steps.forEach((s, k) => {
+      if (!s.phase) return;
+      for (const [id, b] of s.before.bonds) {
+        if (!s.after.bonds.has(id)) continue;
+        const [r0, r1] = [apart(s, b.a, b.b, 0), apart(s, b.a, b.b, 1)];
+        for (let i = 0; i <= 120; i++) {
+          // (Most of them within the change, half of these in the instant.)
+          const { b0, b1 } = s.phase!, t = i < 30 ? i / 30 : i < 75 ? b0 + ((b1 - b0) * (i - 30)) / 45 : b0 + (b1 - b0) * (K.snap + ((K.hit - K.snap) * (i - 75)) / 45);
+          const now = apart(s, b.a, b.b, t);
+          expect(now, `${key} ${k + 1} ${id} at ${t.toFixed(4)}`).toBeGreaterThan(Math.min(r0, r1) * 0.82);
+          expect(now, `${key} ${k + 1} ${id} at ${t.toFixed(4)}`).toBeLessThan(Math.max(r0, r1) * 1.22);
+        }
+      }
+    });
+  }, 60000);
+
+  it.each(['hydrolysis of an amide', 'HBr added in one step', 'a transfer while the molecule is moved'])('%s: the atom that is let go does not come back to what let it go', (key) => {
+    const tl = free.find((x) => x.key === key)!.tl, s = tl.steps.find((x) => x.handed?.length)!;
+    for (const h of s.handed!) {
+      const x = breaks(s).find((q) => [q.a, q.b].includes(h.id) && [q.a, q.b].includes(h.from))!;
+      const go = when(s, x.rank, GIVES), end = s.slow!.at(-1)!.to, first = apart(s, h.id, h.from, go);
+      for (let i = 1; i <= 20; i++) expect(apart(s, h.id, h.from, go + ((end - go) * i) / 20), `${i}`).toBeGreaterThan(first - 2.5);
+    }
+  });
+
+  it('of two reactions in one step each lets go in its own time', () => {
+    const s = load(HEAD + 'mol a = HCl at 250,200\nmol w = H2O at 330,200\nmol o = OH- at 250,420\nmol m = smiles:CCBr at 420,420\nstep "x"\n  transfer a.H to w.O\n  arrow o.O:lp -> o.O~m.H1\n  arrow m.C1~m.H1 -> m.C1~m.C2\n  arrow m.C2~m.Br -> m.Br\n').steps[0];
+    const cl = breaks(s).find((x) => x.keeps === 'a.Cl')!;
+    const go = when(s, cl.rank, GIVES), rest = at(s, 'a.Cl', go), soon = at(s, 'a.Cl', when(s, cl.rank, 1));
+    expect(cl.rank).toBeLessThan(Math.max(...s.chain!));
+    expect(Math.hypot(soon.x - rest.x, soon.y - rest.y)).toBeGreaterThan(1.5);
+  });
+});
+
+describe('what swims pushes off what it meets', () => {
+  it.each([['t/diffusion', 2], ['t/precipitation', 2], ['t/cell', 5]] as const)('%s: no ion goes through another one, or through a solid', (key, k) => {
+    const s = load(CHAPTERS.find((c) => `t/${c.id}` === key)!.script).steps[k];
+    const all = [...s.before.atoms.values()].filter((a) => !a.crowd && !a.gone);
+    const group = (id: string) => id.replace(/\..*$/, '');
+    for (let i = 0; i <= 300; i++) {
+      const now = all.map((a) => ({ a, p: at(s, a.id, i / 300) }));
+      for (const m of now) if (s.tracks.has(m.a.id)) for (const n of now) {
+        if (group(m.a.id) === group(n.a.id)) continue;
+        expect(element(m.a.el).r + element(n.a.el).r - Math.hypot(m.p.x - n.p.x, m.p.y - n.p.y), `${m.a.id} on ${n.a.id} at ${(i / 300).toFixed(3)}`).toBeLessThan(6);
+      }
+    }
+  });
 });

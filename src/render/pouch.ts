@@ -139,7 +139,7 @@ export function pulledPouch(b: Pulled, p: Pull): { edge: string; fill: string; l
     blade(k, Math.max(a, head - run), Math.min(z, head), 0.62, Math.sin(Math.PI * phase) * 0.95 * q * p.op);
   }
   return {
-    edge: `<defs>${grad(`${p.id}e`, edge)}</defs><path class="pedge sucked${p.cls}" d="${d}" style="fill:none;stroke:url(#${p.id}e);stroke-width:2.6px;stroke-linejoin:round" opacity="${f2(p.op)}"/>`,
+    edge: `<defs>${grad(`${p.id}e`, edge)}</defs><path class="pedge sucked${p.cls}" d="${d}${heel.length ? 'Z' : ''}" style="fill:none;stroke:url(#${p.id}e);stroke-width:2.6px;stroke-linejoin:round" opacity="${f2(p.op)}"/>`,
     fill: `<defs>${grad(p.id, fill)}</defs><path class="pouch sucked${p.cls}" data-lines="${p.lines}" data-way="${wayOf(b.foot, tip)}" d="${d}Z" style="stroke:none;fill:url(#${p.id})" opacity="${f2(p.op)}"/>`,
     lines: strokes.join(''),
     up: sub2(point(b.up + GIVE_UP * p.f).c, heart),

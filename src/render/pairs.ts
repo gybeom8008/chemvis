@@ -398,6 +398,22 @@ export interface Tide {
 }
 /** (flow) How wide the front is with which electrons go through an atom, as a part of the atom. */
 const FRONT = 0.8;
+/** (flow) How much of the front, which stands at `p` (0: not yet in, 1: right through), is over a place; `along`: 1 on the side it comes in by, −1 on the far side. */
+const covered = (p: number, along: number): number => smooth(clamp((p * (1 + FRONT) - (1 - along) / 2) / FRONT, 0, 1));
+/** (flow) Where the front stands when the part g of the charge is in: the colour of the whole atom, taken together, is its charge at any moment. */
+const FRONT_AT: number[] = (() => {
+  const xs = Array.from({ length: 41 }, (_, i) => -1 + (2 * (i + 0.5)) / 41), wide = xs.map((x) => Math.sqrt(1 - x * x)), all = wide.reduce((s, w) => s + w, 0);
+  const mean = (p: number) => xs.reduce((s, x, i) => s + wide[i] * covered(p, x), 0) / all;
+  return Array.from({ length: 65 }, (_, i) => {
+    let [lo, hi] = [0, 1];
+    for (let k = 0; k < 24; k++) mean((lo + hi) / 2) < i / 64 ? (lo = (lo + hi) / 2) : (hi = (lo + hi) / 2);
+    return i === 0 ? 0 : i === 64 ? 1 : (lo + hi) / 2;
+  });
+})();
+const frontAt = (g: number): number => {
+  const x = clamp(g, 0, 1) * 64, i = Math.min(63, Math.floor(x));
+  return lerp(FRONT_AT[i], FRONT_AT[i + 1], x - i);
+};
 
 export interface PairsOutput {
   /** Drawn under the atoms: the pouches. */
@@ -2166,20 +2182,22 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     let q = now;
     for (const { c, g, ang: side } of flows.get(id) ?? []) {
       const along = deep * Math.cos(ang - (c < 0 ? side : side + Math.PI));
-      q += c * (smooth(clamp((g * (1 + FRONT) - (1 - along) / 2) / FRONT, 0, 1)) - g);
+      q += c * (covered(frontAt(g), along) - g);
     }
     return q;
   };
   /** (flow) How many electrons more than before there are at the edge of an atom in the direction `ang`: they are what pushes. */
   const crowdedAt = (id: string, ang: number): number =>
-    (flows.get(id) ?? []).reduce((sum, { c, g, ang: side }) => sum - c * smooth(clamp((g * (1 + FRONT) - (1 - Math.cos(ang - (c < 0 ? side : side + Math.PI))) / 2) / FRONT, 0, 1)), 0);
+    (flows.get(id) ?? []).reduce((sum, { c, g, ang: side }) => sum - c * covered(frontAt(g), Math.cos(ang - (c < 0 ? side : side + Math.PI))), 0);
   const chargeNow = (): Map<string, number> | undefined => {
     if (!inp.cause || !win.during) return undefined;
     const share = (E: ElectronEnd, id: string) => (E.kind === 'bond' ? (E.a === id || E.b === id ? 0.5 : 0) : E.a === id ? 1 : 0);
     const prog = (m: Move): { leave: number; arrive: number } => {
       if (isJump(m)) {
         const u = flight.get(m) ?? 0;
-        return { leave: clamp(u * 5, 0, 1), arrive: clamp((u - 0.8) * 5, 0, 1) };
+        // (flow: while it is on its way, not in the moment it starts, so that the colour can be seen to go.)
+        const x = 1 - Math.pow(1 - u, 0.4); // (the time of the leap, timeline.ts, hopFlight)
+        return inp.flow ? { leave: smooth(clamp(x / 0.65, 0, 1)), arrive: smooth(clamp((x - 0.4) / 0.6, 0, 1)) } : { leave: clamp(u * 5, 0, 1), arrive: clamp((u - 0.8) * 5, 0, 1) };
       }
       const S = m.ar.src!;
       const D = m.ar.dst!;

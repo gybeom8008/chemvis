@@ -48,6 +48,94 @@ export function flung(way: number, secs: number): (u: number) => number {
   return (u) => (1 - Math.exp((-clamp(u, 0, 1) * secs) / tau)) / all;
 }
 
+/** Something that swims: its atoms, how far each is from its middle to its edge, where each is, and from when to when it swims. */
+export interface Swimmer {
+  ids: string[];
+  r: number[];
+  read: ((t: number) => Vec)[];
+  weight: number;
+  from: number;
+  to: number;
+}
+
+/**
+ * CompileOptions.flow: electrons push electrons, and everything that swims is wrapped in them. Where the ways of two
+ * swimmers run through each other, each bends round the other to its own side and comes back, the lighter one more.
+ * Gives how far each is off its way as time goes by. `out`: how far (px) a place is out of bounds.
+ */
+export function shunned(swim: Swimmer[], secs: number, out: (at: Vec, reach: number, now: Vec) => number): ((t: number) => Vec)[] {
+  const n = Math.max(2, Math.ceil(secs * 60)), RAMP = 0.55, GAP = 3;
+  const place = swim.map((s) => s.read.map((read) => Array.from({ length: n + 1 }, (_, i) => ({ ...read(i / n) }))));
+  const middle = place.map((atoms) => atoms[0].map((_, i) => ({ x: atoms.reduce((s, a) => s + a[i].x, 0) / atoms.length, y: atoms.reduce((s, a) => s + a[i].y, 0) / atoms.length })));
+  const reach = swim.map((s, g) => Math.max(...place[g].map((a, j) => Math.hypot(a[0].x - middle[g][0].x, a[0].y - middle[g][0].y) + s.r[j])));
+  const off = swim.map(() => Array.from({ length: n + 1 }, () => ({ x: 0, y: 0 })));
+  /** How deep the two lie in each other at the moment i, with the one or the other a little further on. */
+  const deep = (g: number, h: number, i: number, dg?: Vec, dh?: Vec): number => {
+    const x = off[h][i].x + (dh?.x ?? 0) - off[g][i].x - (dg?.x ?? 0), y = off[h][i].y + (dh?.y ?? 0) - off[g][i].y - (dg?.y ?? 0);
+    if (Math.hypot(middle[h][i].x + x - middle[g][i].x, middle[h][i].y + y - middle[g][i].y) > reach[g] + reach[h] + GAP) return -GAP;
+    let most = -GAP;
+    for (let a = 0; a < place[g].length; a++) for (let b = 0; b < place[h].length; b++) {
+      const [p, q] = [place[g][a][i], place[h][b][i]];
+      most = Math.max(most, swim[g].r[a] + swim[h].r[b] - Math.hypot(q.x + x - p.x, q.y + y - p.y));
+    }
+    return most;
+  };
+  for (let pass = 0; pass < 4; pass++) {
+    let any = false;
+    for (let g = 0; g < swim.length; g++) for (let h = g + 1; h < swim.length; h++) {
+      if (swim[g].ids.some((id) => swim[h].ids.includes(id)) || Math.min(swim[g].weight, swim[h].weight) >= 1e9) continue;
+      const first = Math.ceil(Math.max(swim[g].from, swim[h].from) * n), last = Math.floor(Math.min(swim[g].to, swim[h].to) * n);
+      for (let i = first; i <= last; i++) {
+        if (deep(g, h, i) < 2) continue;
+        const i0 = i;
+        while (i < last && deep(g, h, i + 1) >= 2) i++;
+        const i1 = i, ramp = Math.min(Math.round(RAMP * 60), i0 - first, last - i1);
+        // (Where one of them starts or ends up on the other there is no way round.)
+        if (ramp < 8) continue;
+        const rel = (k: number): Vec => ({ x: middle[h][k].x + off[h][k].x - middle[g][k].x - off[g][k].x, y: middle[h][k].y + off[h][k].y - middle[g][k].y - off[g][k].y });
+        const [p, q] = [rel(i0), rel(i1)];
+        const len = Math.hypot(q.x - p.x, q.y - p.y);
+        const side = len > 4 ? { x: -(q.y - p.y) / len, y: (q.x - p.x) / len } : { x: p.x / (Math.hypot(p.x, p.y) || 1), y: p.y / (Math.hypot(p.x, p.y) || 1) };
+        const env = (k: number): number => {
+          const u = k < i0 ? (k - i0 + ramp) / ramp : k > i1 ? (i1 + ramp - k) / ramp : 1;
+          return u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (u * (u * 6 - 15) + 10);
+        };
+        const share = swim[h].weight / (swim[g].weight + swim[h].weight);
+        let best = 0, least = Infinity;
+        for (let m = 4; m <= 92; m += 4) for (const by of [m, -m]) {
+          let cost = 0.02 * m;
+          for (let k = i0 - ramp; k <= i1 + ramp; k += 2) {
+            const e = env(k) * by;
+            const dg = { x: -side.x * e * share, y: -side.y * e * share }, dh = { x: side.x * e * (1 - share), y: side.y * e * (1 - share) };
+            cost += 0.3 * Math.max(0, deep(g, h, k, dg, dh) + GAP);
+            for (const [me, d] of [[g, dg], [h, dh]] as const) {
+              const at = { x: middle[me][k].x + off[me][k].x, y: middle[me][k].y + off[me][k].y };
+              cost += 0.3 * Math.max(0, out({ x: at.x + d.x, y: at.y + d.y }, reach[me], at));
+              for (let o = 0; o < swim.length; o++) if (o !== g && o !== h && !swim[o].ids.some((id) => swim[me].ids.includes(id))) cost += 0.3 * Math.max(0, deep(me, o, k, d) + 1 - Math.max(0, deep(me, o, k) + 1));
+            }
+            if (cost >= least) break;
+          }
+          if (cost < least) [least, best] = [cost, by];
+        }
+        if (!best) continue;
+        any = true;
+        for (let k = i0 - ramp; k <= i1 + ramp; k++) {
+          const e = env(k) * best;
+          off[g][k].x -= side.x * e * share;
+          off[g][k].y -= side.y * e * share;
+          off[h][k].x += side.x * e * (1 - share);
+          off[h][k].y += side.y * e * (1 - share);
+        }
+      }
+    }
+    if (!any) break;
+  }
+  return off.map((o) => (t) => {
+    const x = clamp(t, 0, 1) * n, i = Math.min(n - 1, Math.floor(x));
+    return { x: lerp(o[i].x, o[i + 1].x, x - i), y: lerp(o[i].y, o[i + 1].y, x - i) };
+  });
+}
+
 /**
  * Jostled along a path by what bumps into it: at each corner of the path it is knocked on and
  * slows down again until the next knock. Gives the fraction of the way after the fraction u of the

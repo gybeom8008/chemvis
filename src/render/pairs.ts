@@ -10,7 +10,7 @@
  * Single electrons (radicals, redox) are half-size pouches with one electron; an electron
  * that goes from one atom to another flies there as a dot.
  */
-import { ELECTRONEGATIVITY, METALS as METAL_ELS, element } from '../chem/elements';
+import { ELECTRONEGATIVITY, METALS as METAL_ELS, element, isPart } from '../chem/elements';
 import { electronDomains } from '../chem/geometry';
 import { bodyGoes, hopFlight, inTurn, plateSlot, reachOf, reachPairs, snatchPairs, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
 import { component, formalCharge, type Atom, type World } from '../engine/world';
@@ -640,7 +640,7 @@ function drawnCharges(w: World, spread = true, firm = false): Map<string, number
   const order = new Map<string, number>();
   for (const a of w.atoms.values()) if (!a.crowd) f.set(a.id, formalCharge(w, a));
   for (const [k, b] of w.bonds) order.set(k, b.order);
-  const real = (el: string) => el in ELECTRONEGATIVITY && el !== 'Ad';
+  const real = (el: string) => el in ELECTRONEGATIVITY && !isPart(el);
   // Equal O atoms around one centre.
   for (const z of w.atoms.values()) {
     if (z.crowd) continue;
@@ -1382,6 +1382,31 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const shift = (body: Drawn, d: Vec) => {
     for (const e of body.dots) over[e.at] = `<circle class="pe${e.cls}"${e.of ? ` data-a="${e.of}"` : ''} cx="${f1(e.p.x + d.x * (e.by ?? 1))}" cy="${f1(e.p.y + d.y * (e.by ?? 1))}" r="${f1(e.r)}" opacity="${f1(e.op)}"/>`;
   };
+  /**
+   * Two of the same charge that are brought near each other (StepAnim.pushes): the pouches that face each other are
+   * pressed flat, the more the nearer they are. It is the opposite of being sucked, by the same law of distance.
+   */
+  const press = () => {
+    for (const { a, b } of step?.pushes ?? []) for (const [x, y] of [[a, b], [b, a]]) {
+      const [px, py] = [pos.get(x), pos.get(y)];
+      if (!px || !py) continue;
+      const want = angOf(px, py);
+      const seat = (seats.get(x) ?? []).filter((s) => s.body && s.n === 2).sort((p, q) => angDist(p.ang, want) - angDist(q.ang, want))[0];
+      if (!seat?.body || suckedBy.has(seat.body) || angDist(seat.ang, want) > 1) continue;
+      const f = smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1)) * clamp(20 / Math.max(20, dist(seat.c, py) - R(y)), 0, 1);
+      const { foot, end, w, edge, fill, dots } = seat.body;
+      const u = fromAngle(seat.ang);
+      const to = add(foot, scale(u, Math.max(1, dist(foot, end) - 5.5 * f)));
+      const flat = (tag: string, wide: number) => tag.replace(/x2="[^"]*" y2="[^"]*"/, `x2="${f1(to.x)}" y2="${f1(to.y)}"`).replace(/stroke-width="[^"]*"/, `stroke-width="${f1(wide)}"`);
+      edges[edge] = flat(edges[edge], w + 2.6 + 5 * f);
+      under[fill] = flat(under[fill], w + 5 * f);
+      for (const e of dots) {
+        const out = Math.sign((e.p.x - seat.c.x) * -u.y + (e.p.y - seat.c.y) * u.x);
+        const p = add(add(e.p, scale(u, -4 * f)), scale(perp(u), out * 1.8 * f));
+        over[e.at] = `<circle class="pe${e.cls}"${e.of ? ` data-a="${e.of}"` : ''} cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(e.r)}" opacity="${f1(e.op)}"/>`;
+      }
+    }
+  };
   /** How much of a pull is there yet: it comes up as the step begins, or when what draws has come to be. */
   const sinceOf = (g: Grip) => (g.held ? 1 : g.born ? clamp(((inp.t - (step!.strike ?? 1)) * step!.duration) / 0.12, 0, 1) : smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1)));
   /** (Sucked) How far the electrons at `c` on the atom `neg`, that point along `ang`, are drawn on toward `plus`. */
@@ -1458,7 +1483,8 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const pulls = () => {
     if (inp.grips) {
       grips(inp.grips);
-      return suck();
+      suck();
+      return press();
     }
     if (!step?.pulls?.length) return;
     const adj = adjacency(topo);

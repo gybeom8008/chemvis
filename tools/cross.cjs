@@ -13,7 +13,7 @@
 const { chromium } = require('playwright');
 const args = process.argv.slice(2);
 const base = args[0] && args[0].startsWith('http') ? args.shift() : 'http://localhost:4173/concept/';
-const scenes = args.length ? args : ['lime', 'acid', 'base', 'neutral', 'subst', 'add', 'cond', 'redox', 'coord', 'radical', 'solid', 'metal'];
+const scenes = args.length ? args : ['lime', 'acid', 'base', 'neutral', 'subst', 'add', 'cond', 'redox', 'coord', 'radical', 'solid', 'metal', 'atp'];
 const LONG = +(process.env.LONG || 48);
 const side = process.env.SIDE || 'new';
 (async () => {

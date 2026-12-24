@@ -111,34 +111,36 @@ step "쓸 수 있는 리튬이 줄어든 만큼, 전지에 저장할 수 있는 
   {
     id: 'mitochondria',
     title: '미토콘드리아의 ATP 합성',
-    summary: 'ATP 합성 효소는 H⁺가 흘러드는 힘으로 ADP와 인산을 이어 ATP를 만들어요',
+    summary: '서로 밀어내는 ADP와 인산을, H⁺가 돌리는 효소가 밀어붙여 ATP로 만들어요',
     script: s(`
 scene "미토콘드리아가 ATP를 만들 때"
 stage mito
-protein e = pump at 240
-protein a = synthase at 640
-crowd H2O in outside 10
-crowd H2O in inside 12
-place H+ in outside x3
-place H+ in inside x5
-mol d = ADP at 380,515
-mol p = H2PO4- at 700,520
+protein e = pump at 170
+protein a = synthase at 440
+crowd H2O in outside 8
+crowd H2O in inside 14
+place H+ at 55,300 x3
+place H+ at 90,380 x3
+place H+ at 640,60
+mol p = H2PO4- at 330,548
+mol d = ADP at 740,548
 
-step "가운데 막은 미토콘드리아 내막이에요. 막 위쪽은 막 사이 공간, 아래쪽은 기질이에요"
-  note e "전자 전달계"
+step "세포는 ATP를 써서 일해요. ATP는 ADP에 인산을 하나 더 이은 것이에요. 그런데 둘 다 −라서, 가까워지면 서로 밀어내요"
+  repel d.O7 p.P
+step "그래서 둘을 붙이려면 밖에서 밀어붙여야 해요. 그 일을 ATP 합성 효소가 해요. ADP와 인산은 효소의 주머니에 있는 +에 끌려 들어와요. 아직은 서로 떨어져 있어요"
+  bind p.P d.O7 to a
   note a "ATP 합성 효소"
-step "음식에서 온 전자가 전자 전달계를 지나면서 에너지를 내요. 이 에너지로 H+를 기질에서 막 사이 공간으로 퍼 올려요"
-  pump e 4 H+ out
-step "그러면 막 사이 공간에 H+가 많아져요. 이 H+는 ATP 합성 효소의 통로를 지나 기질로 다시 들어와요"
+step "미는 힘은 H+에서 나와요. 음식에서 온 전자(−)가 막을 지나가면서 H+(+)를 위로 끌고 올라가요. H+가 빠져나간 아래쪽에는 −가 남아요"
+  pump e 6 H+ out by e-
+  note e "전자 전달계"
+step "위의 H+는 아래의 −에 끌려요. 내려갈 길은 효소의 바퀴뿐이에요. H+가 바퀴의 홈에 끼어 한 칸씩 돌리며 내려가고, 바퀴에 달린 굽은 축이 돌면서 인산을 ADP 쪽으로 밀어붙여요"
   cross 3 H+ via a
-step "ATP 합성 효소는 이 흐름의 에너지로 ADP와 인산을 가까이 모아요"
-  approach d.O7 p.P
-step "ADP 끝의 O가 인산의 P와 결합하고, 인산의 -OH와 ADP의 H는 물 분자가 되어 떨어져 나와요(축합). ATP가 만들어졌어요"
+step "바짝 눌린 ADP와 인산이 이어져 ATP가 되고, 물 분자 하나가 빠져나와요"
   condensation p.P d.O7
-  energy +30 kJ/mol
-step "세포가 일할 때는 ATP가 가수분해되면서 인산 하나가 떨어져 나가고, 이때 에너지가 나와요"
+step "H+가 더 내려오면 축도 더 돌아요. 누르던 축이 비켜나면서 ATP가 밖으로 나와요"
+  cross 3 H+ via a
+step "ATP 안에는 서로 밀어내는 −들이 억지로 붙어 있어요. 물이 그 사이를 끊으면 인산이 튕겨 나가요. 세포는 이 힘으로 근육을 움직이고 물질을 날라요"
   hydrolysis p.P~d.O7
-  energy -30
 `),
   },
   {
@@ -160,11 +162,11 @@ step "점토 알갱이 표면의 음전하 부위에 K+와 Ca2+가 흡착해 있
   note c "흡착된 K+"
   note p "H+ 펌프"
   note k "K+ 통로"
-step "뿌리털 세포는 ATP 에너지를 써서 H+를 흙 속 물로 내보내요"
+step "뿌리털 세포는 ATP 에너지를 써서 H+를 흙 속 물로 내보내요. H+(+)가 나간 만큼 세포 안쪽에는 −가 남아요"
   pump p 2 H+ out
 step "이 H+가 점토 표면에서 K+가 있던 부위를 차지하고, 떨어져 나온 K+는 흙 속 물로 나와요(이온 교환)"
   exchange c with H+ on clay
-step "흙 속 물로 나온 K+는 K+ 통로를 지나 뿌리털 세포 안으로 들어가요"
+step "흙 속 물로 나온 K+는 세포 안에 남은 −에 끌려, K+ 통로를 지나 뿌리털 세포 안으로 들어가요"
   cross c via k
 `),
   },

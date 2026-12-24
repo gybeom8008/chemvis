@@ -76,6 +76,16 @@ export interface World {
   plate: Record<string, number>;
   /** Membrane proteins (membrane stage). */
   proteins: Protein[];
+  /** What each + that has gone through the membrane has left behind: a −, held at the membrane by the + beyond it. */
+  left?: LeftBehind[];
+}
+
+export interface LeftBehind {
+  id: string;
+  x: number;
+  y: number;
+  /** The + that has come back in and lies beside it (an atom of it). */
+  with?: string;
 }
 
 export interface Protein {
@@ -85,6 +95,10 @@ export interface Protein {
   x: number;
   /** What a channel lets through (formula), e.g. K+ or H2O. */
   carries?: string;
+  /** Synthase: how far its wheel has turned, in degrees (enzyme.ts). */
+  turn?: number;
+  /** Synthase: the two atoms in its pocket that are to be joined, that of the molecule at the wall and that of the one at the axle. */
+  holds?: { wall: string; axle: string };
 }
 
 export const bondKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -118,6 +132,7 @@ export function cloneWorld(w: World): World {
     counter: w.counter,
     plate: { ...w.plate },
     proteins: w.proteins.map((p) => ({ ...p })),
+    ...(w.left ? { left: w.left.map((x) => ({ ...x })) } : {}),
   };
 }
 

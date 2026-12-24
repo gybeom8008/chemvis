@@ -3,7 +3,7 @@
  * pairs, charges, electron arrows, moving electrons, notes and so on.
  */
 import { prettyFormula, prettyText } from '../chem/format';
-import { METALS, bondLength, element } from '../chem/elements';
+import { METALS, bondLength, element, writtenOn, writtenSize } from '../chem/elements';
 import { electronDomains, lonePairAngles } from '../chem/geometry';
 import { bubbleRise, plateSlot, rateAt, reachOf, reachPairs, tallyBox, trackAt, type ArrowAnim, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
 import { allComponents, component, formalCharge, oxidationState, type Atom, type Lens, type World } from '../engine/world';
@@ -29,6 +29,8 @@ import {
   type Vec,
 } from '../util/math';
 import { hashString } from '../util/rng';
+import { pressOf, turnAt, WHEEL } from '../engine/enzyme';
+import { channel, electronPair, leftBehind, pumpBody, synthase } from './enzyme';
 import { awakeIn, blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, gripsOf, stableDomains, stableFreeAngle, turnOf, type ChargeLaw } from './pairs';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -194,6 +196,14 @@ export class StageView {
     }
     for (const id of step.trails) for (const kf of step.tracks.get(id) ?? []) pts.push(kf);
     for (const fl of step.flows) pts.push(...fl.path);
+    for (const c of step.carriers ?? []) pts.push(...c.keys);
+    for (const l of step.left ?? []) pts.push(...l.keys);
+    // A wheel that turns, and what its axle does below.
+    for (const p of step.after.proteins) {
+      if (!st.membrane || p.kind !== 'synthase' || !step.turns?.some((x) => x.name === p.name)) continue;
+      const { box } = pressOf(p.x, st.membrane);
+      pts.push({ x: p.x - WHEEL, y: st.membrane.y0 }, { x: box.x + box.w, y: box.y + box.h });
+    }
     for (const ph of step.photons) pts.push(ph.p0, ph.p1);
     for (const wr of step.wires) pts.push(...wr.path);
     // Electrons that go between an atom and an electrode: keep the place they are kept in view,
@@ -454,22 +464,22 @@ export class StageView {
     if (tl.stage.membrane) {
       const mb = tl.stage.membrane;
       for (const p of after.proteins) {
-        const y0 = mb.y0 - 22;
-        const h = mb.y1 - mb.y0 + 44;
-        if (p.kind === 'channel' || p.kind === 'synthase') {
-          // Two halves with a pore between them.
-          const cls = p.kind === 'synthase' ? 'protein synthase' : 'protein';
-          out.push(`<rect class="${cls}" x="${f1(p.x - 36)}" y="${f1(y0)}" width="26" height="${f1(h)}" rx="11"/>`);
-          out.push(`<rect class="${cls}" x="${f1(p.x + 10)}" y="${f1(y0)}" width="26" height="${f1(h)}" rx="11"/>`);
-          if (p.kind === 'synthase') {
-            // ATP synthase: a stalk and a round head on the inner side, where ATP is made.
-            out.push(`<rect class="${cls}" x="${f1(p.x - 7)}" y="${f1(y0 + h - 4)}" width="14" height="30" rx="5"/>`);
-            out.push(`<circle class="${cls} head" cx="${f1(p.x)}" cy="${f1(y0 + h + 52)}" r="34"/>`);
-          }
-        } else {
-          out.push(`<rect class="protein pump" x="${f1(p.x - 44)}" y="${f1(y0 - 6)}" width="88" height="${f1(h + 12)}" rx="22"/>`);
-          out.push(`<line class="pore" x1="${f1(p.x)}" y1="${f1(y0)}" x2="${f1(p.x)}" y2="${f1(y0 + h)}"/>`);
-        }
+        // (How far a wheel has turned follows from the H+ that have gone through it, src/engine/enzyme.ts.)
+        const turns = step?.turns?.find((x) => x.name === p.name);
+        if (p.kind === 'synthase') out.push(synthase(`${this.uid}-${p.name}`, p.x, mb, turns ? turnAt(turns, t, step!.duration) : p.turn ?? 0));
+        else out.push(p.kind === 'pump' ? pumpBody(p.x, mb) : channel(p.x, mb));
+      }
+      // What each + that was carried out has left behind.
+      const news = step?.left ?? [];
+      for (const l of after.left ?? []) {
+        const n = news.find((x) => x.id === l.id);
+        if (n && t < n.from) continue;
+        out.push(leftBehind(n ? trackAt(n.keys, t) : l, n ? smooth(clamp(((t - n.from) * step!.duration) / 0.4, 0, 1)) : 1));
+      }
+      for (const c of step?.carriers ?? []) {
+        if (t < c.from || t > c.to) continue;
+        const [i, o] = [((t - c.from) * step!.duration) / 0.3, ((c.to - t) * step!.duration) / 0.3];
+        out.push(electronPair(trackAt(c.keys, t), smooth(clamp(Math.min(i, o), 0, 1))));
       }
     }
 
@@ -653,9 +663,9 @@ export class StageView {
         `<circle class="atom${crowd ? ' crowd' : ''}${METALS.has(a.el) ? ' metal' : ''}${a.lattice ? ' lat' : ''}"${crowd ? '' : ` data-id="${a.id}"`} cx="${f1(p.x)}" cy="${f1(p.y)}" r="${e.r}" fill="${e.color}" opacity="${f1(op)}"/>`,
       );
       if (!crowd) {
-        const size = a.el.length > 1 ? e.r * 0.92 : e.r * 1.08;
+        const size = writtenSize(a.el, e.r);
         out.push(
-          `<text class="sym" x="${f1(p.x)}" y="${f1(p.y)}" dy="0.36em" font-size="${f1(size)}" fill="${e.ink}" opacity="${f1(op)}">${a.el}</text>`,
+          `<text class="sym" x="${f1(p.x)}" y="${f1(p.y)}" dy="0.36em" font-size="${f1(size)}" fill="${e.ink}" opacity="${f1(op)}">${writtenOn(a.el)}</text>`,
         );
       }
     }
@@ -2339,8 +2349,8 @@ function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean
   const fill = tint > 1 ? `color-mix(in srgb, var(--q-${q > 0 ? 'pos' : 'neg'}) ${tint.toFixed(0)}%, ${shadeOf(a.el)})` : shadeOf(a.el);
   const e = element(a.el);
   const at = `cx="${f1(p.x)}" cy="${f1(p.y)}" r="${e.r}"`;
-  const size = a.el.length > 1 ? e.r * 0.92 : e.r * 1.08;
-  const sym = (o: number) => `<text class="sym" x="${f1(p.x)}" y="${f1(p.y)}" dy="0.36em" font-size="${f1(size)}" opacity="${o.toFixed(2)}">${a.el}</text>`;
+  const size = writtenSize(a.el, e.r);
+  const sym = (o: number) => `<text class="sym" x="${f1(p.x)}" y="${f1(p.y)}" dy="0.36em" font-size="${f1(size)}" opacity="${o.toFixed(2)}">${writtenOn(a.el)}</text>`;
   if (crowd) {
     // Where nothing reacts, the solvent is itself what the scene is about: it is drawn as molecules, not as a backdrop.
     const o = op * (subject ? 1 : 0.55);

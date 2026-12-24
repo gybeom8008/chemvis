@@ -62,8 +62,17 @@ export const ELEMENTS: Record<string, ElementInfo> = {
   Cu: E('Cu', '구리', 2, 4, '#c88033', '#fff', 15),
   Ag: E('Ag', '은', 1, 5, '#b8b8b8', '#222', 16),
   // Not an element: the adenosine part of ADP/ATP drawn as one ball, so the phosphates stay readable.
-  Ad: E('Ad', '아데노신 부분(간단히 표시)', 1, 2, '#748ffc', '#fff', 24),
+  Ad: E('Ad', '아데노신 부분(간단히 표시)', 1, 2, '#748ffc', '#fff', 25),
+  // Nor is this: a phosphate of ADP/ATP that takes no part in the reaction (-O-PO2⁻-), as one ball with its −.
+  Pi: E('Pi', '인산 하나(간단히 표시)', 1, 2, '#f08c00', '#fff', 17),
 };
+
+/** What is written on an atom: its symbol, or for a part of a molecule drawn as one ball what that part is called. */
+const PARTS: Record<string, string> = { Ad: '아데노신', Pi: '인산' };
+export const isPart = (el: string): boolean => el in PARTS;
+export const writtenOn = (el: string): string => PARTS[el] ?? el;
+/** How large, for a ball of radius `r`. */
+export const writtenSize = (el: string, r: number): number => (isPart(el) ? (1.72 * r) / PARTS[el].length : el.length > 1 ? r * 0.92 : r * 1.08);
 
 export const METALS = new Set(['Li', 'Na', 'K', 'Mg', 'Ca', 'Al', 'Zn', 'Cu', 'Ag']);
 
@@ -90,6 +99,7 @@ export const ELECTRONEGATIVITY: Record<string, number> = {
   Cu: 1.9,
   Ag: 1.93,
   Ad: 2.55,
+  Pi: 2.55,
 };
 
 export function element(symbol: string): ElementInfo {

@@ -129,7 +129,8 @@ const REAL: Item[] = [
     ),
   },
   { key: 'sei', label: 'SEI 막(전지의 흑연 표면에 생기는 막)', svg: sw('<circle class="sei" cx="18" cy="11" r="9"/>') },
-  { key: 'protein', label: '막 단백질(통로·펌프·ATP 합성 효소)', svg: sw('<rect class="protein" x="10" y="2" width="16" height="18" rx="5"/>') },
+  { key: 'protein', label: '막 단백질(통로·펌프·ATP 합성 효소). 짙은 부분은 돌아가요', svg: sw('<rect class="protein plate" x="6" y="2" width="9" height="18" rx="4"/><rect class="protein plate" x="21" y="2" width="9" height="18" rx="4"/>') },
+  { key: 'left', label: '막을 지나간 +가 두고 간 −. 막 너머의 +와 서로 끌어당겨요', svg: sw('<g class="left" transform="translate(18 11)"><circle r="9"/><path d="M-4.5 0H4.5"/></g>') },
 ];
 
 const APP: Item[] = [
@@ -199,6 +200,7 @@ function used(tl: Timeline | null, lens: Lens): Set<string> {
       if (lensEver('charge') && !a.crowd && formalCharge(w, a) !== 0) on.add('charge');
     }
     if (w.proteins.length) on.add('protein');
+    if (w.left?.length) on.add('left');
   }
   if (lensEver('oxidation')) on.add('ox');
   if (lensEver('attract')) on.add('attract');

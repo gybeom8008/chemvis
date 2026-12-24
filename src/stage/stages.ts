@@ -418,11 +418,11 @@ function cell(): StageDef {
 
 // ---------------------------------------------------------------- cell membrane
 
-function membrane(names = { top: '바깥(세포 밖)', bottom: '안쪽(세포 안)', name: 'membrane', label: '세포막' }): StageDef {
+function membrane(names = { top: '바깥(세포 밖)', bottom: '안쪽(세포 안)', name: 'membrane', label: '세포막' }, Y0 = 272): StageDef {
   const W = 1000;
   const H = 640;
-  const Y0 = 272;
-  const Y1 = 368;
+
+  const Y1 = Y0 + 96;
   const regions: Record<string, Region> = {
     outside: rect('outside', names.top, 20, 20, 960, Y0 - 44),
     inside: rect('inside', names.bottom, 20, Y1 + 24, 960, H - Y1 - 44),
@@ -563,7 +563,7 @@ function root(): StageDef {
 }
 
 /** Mitochondrial inner membrane: the same band, between the intermembrane space and the matrix. */
-const mito = () => membrane({ top: '막 사이 공간', bottom: '기질(미토콘드리아 안쪽)', name: 'mito', label: '미토콘드리아 내막' });
+const mito = () => membrane({ top: '막 사이 공간', bottom: '기질(미토콘드리아 안쪽)', name: 'mito', label: '미토콘드리아 내막' }, 132);
 
 export const STAGES: Record<string, () => StageDef> = {
   solution,

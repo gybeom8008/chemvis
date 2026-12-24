@@ -90,6 +90,7 @@ const SCENES: { id: string; name: string; src: string }[] = [
   { id: 'ice', name: '얼음', src: chapter('ice') },
   { id: 'membrane', name: '세포막', src: chapter('membrane') },
   { id: 'osmosis', name: '삼투', src: chapter('osmosis') },
+  { id: 'atp', name: 'ATP 합성', src: example('mitochondria') },
 ];
 
 const app = document.getElementById('app')!;

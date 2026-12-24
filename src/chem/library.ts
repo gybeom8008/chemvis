@@ -106,8 +106,8 @@ const DEFS: MolDef[] = [
   ion('Ag+', '은 이온', 'Ag', 0),
 ];
 
-/** Larger molecules are defined by SMILES; atom names then follow SMILES order (see smiles.ts). */
-const NAMED_SMILES: [string, string, string][] = [
+/** Larger molecules are defined by SMILES; atom names then follow SMILES order (see smiles.ts), unless they are given. */
+const NAMED_SMILES: [string, string, string, string?][] = [
   ['Gly', '글라이신', 'NCC(=O)O'],
   ['Ala', '알라닌', 'CC(N)C(=O)O'],
   ['CH3OH', '메탄올', 'CO'],
@@ -128,14 +128,16 @@ const NAMED_SMILES: [string, string, string][] = [
   ['SO42-', '황산 이온', '[O-]S(=O)(=O)[O-]'],
   ['H2O2', '과산화수소', 'OO'],
   ['EC', '에틸렌 카보네이트(전해질 용매)', 'O=C1OCCO1'],
-  // ADP/ATP with the adenosine part drawn as one ball (Ad); the phosphate chain is complete.
-  ['ADP', 'ADP(아데노신 이인산)', '[Ad]OP(=O)([O-])OP(=O)([O-])O'],
-  ['ATP', 'ATP(아데노신 삼인산)', '[Ad]OP(=O)([O-])OP(=O)([O-])OP(=O)([O-])O'],
+  // ADP/ATP with what takes no part in the reaction drawn as balls: the adenosine part (Ad) and the
+  // phosphate next to it (Pi, with its −). The atoms keep the names they have when the chain is written out.
+  ['ADP', 'ADP(아데노신 이인산)', '[Ad][Pi-]OP(O)(=O)[O-]', 'Ad P1 O4 P2 O7 O5 O6 H1'],
+  ['ATP', 'ATP(아데노신 삼인산)', '[Ad][Pi-]OP(OP(O)(=O)[O-])(=O)[O-]', 'Ad P1 O4 P2 O7 P3 O10 O8 O9 O5 O6 H1'],
 ];
 
 export const LIBRARY: Map<string, MolDef> = new Map(DEFS.map((d) => [d.formula, d]));
-for (const [key, name, smi] of NAMED_SMILES) {
+for (const [key, name, smi, labels] of NAMED_SMILES) {
   const def = parseSmiles(smi);
+  labels?.split(' ').forEach((label, i) => (def.atoms[i].label = label));
   LIBRARY.set(key, { ...def, formula: key, name });
 }
 

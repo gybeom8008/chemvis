@@ -793,3 +793,62 @@ svg[data-skin='clear'] .etrail {
 .speed {
   fill: var(--pouch-hot-edge);
 }
+/* Proteins (src/render/enzyme.ts): stone, because colour is charge; what turns is darker than what stands. */
+.protein.frame,
+.protein.plate {
+  fill: #e2ded2;
+  stroke: #8f8977;
+  opacity: 1;
+}
+.protein.turning {
+  stroke: #57523f;
+  opacity: 1;
+}
+.turn-0 {
+  stop-color: #a49d88;
+}
+.turn-1 {
+  stop-color: #d8d2c0;
+}
+.turn-2 {
+  stop-color: #948d78;
+}
+.groove {
+  fill: #6f6955;
+  opacity: 0.55;
+}
+.turnmark {
+  fill: none;
+  stroke: #57523f;
+  stroke-width: 2;
+}
+.held circle {
+  fill: #fff;
+  stroke: #57523f;
+  stroke-width: 1;
+}
+.held path {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.held.neg path {
+  stroke: var(--q-neg-ink, #174ea6);
+}
+.held.pos path {
+  stroke: var(--q-pos-ink, #b42318);
+}
+.groove.way {
+  opacity: 0.22;
+}
+/* The charge a + leaves behind when it is carried out through a membrane. */
+.left circle {
+  fill: var(--q-neg);
+  opacity: 0.22;
+}
+.left path {
+  fill: none;
+  stroke: var(--q-neg-ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+}

@@ -293,10 +293,14 @@ export function relativeLayout(w: World, ids: string[]): Map<string, Vec> {
     const { id, parent, inAngle } = queue.shift()!;
     const atom = w.atoms.get(id)!;
     const ns = nb(id);
+    // (At the end of a chain of phosphates the -OH lies straight on: that is where the chain grows.)
+    const onward = (c: string) => Number(atom.el === 'P' && ns.some((n) => nb(n.id).some((x) => x.id !== id && ['P', 'Pi'].includes(w.atoms.get(x.id)!.el))) && nb(c).length > 1);
     const children = ns
       .filter((n) => n.id !== parent)
-      .sort((p, q) => (branchSize.get(q.id) ?? 0) - (branchSize.get(p.id) ?? 0) || (p.id < q.id ? -1 : 1));
-    const angles = idealBondAngles(ns.length, atom.lp + (atom.rad > 0 ? 1 : 0), parent === null);
+      .sort((p, q) => (branchSize.get(q.id) ?? 0) - (branchSize.get(p.id) ?? 0) || onward(q.id) - onward(p.id) || (p.id < q.id ? -1 : 1));
+    // (The chain of phosphates in ADP and ATP is written straight, as in every textbook.)
+    const chain = atom.el === 'O' && ns.length === 2 && ns.every((n) => ['P', 'Pi'].includes(w.atoms.get(n.id)!.el));
+    const angles = chain ? [0, 180] : idealBondAngles(ns.length, atom.lp + (atom.rad > 0 ? 1 : 0), parent === null);
     // With a parent, angle[0] points at the parent; children take the rest.
     const childAngles = (parent === null ? angles : angles.slice(1)).map((d) => (parent === null ? deg(d) : inAngle + deg(d)));
     const free = childAngles.map((a, i) => ({ a, i }));

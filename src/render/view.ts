@@ -1186,7 +1186,8 @@ export class StageView {
     // molecules that join are not two ions for a moment: that would be a flash with nothing behind it.)
     // (Single electrons that leap are counted where they are.)
     // (`turned`: how far that is, or how far it is for the molecule of these atoms. `last`: `w` has only just come to be, out of this.)
-    const settled = !!last || (!w && !!this.tl?.follow && !step?.strikes?.length);
+    const leaps = !!step?.strikes?.length || (!!this.tl?.whole && !!step?.arrows.some((ar) => ar.free && !(ar.src && ar.dst)));
+    const settled = !!last || (!w && !!this.tl?.follow && !leaps);
     const own = new Map<string, number>();
     const sums = (W: World): Map<string, number> => {
       const m = new Map<string, number>();

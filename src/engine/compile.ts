@@ -7216,6 +7216,10 @@ class Ctx {
         const turnOf = ((b1 - b0) * 0.8) / Math.max(1, ...per.values());
         const at = A.strikes.filter((s, i, all) => i === 0 || s - all[i - 1] > 1e-6);
         A.slow = at.map((to) => ({ from: to - turnOf * (1 - HOP_WAIT), to, seconds: this.whole ? SEEN_LEAP : SEEN }));
+      } else if (this.whole && !event && A.arrows.some((ar) => ar.free && !(ar.src && ar.dst))) {
+        // (The same for those that go into an electrode or come out of one, one after another: pairs.ts, plateElectrons.)
+        const n = A.arrows.filter((ar) => ar.free && !(ar.src && ar.dst)).length, turnOf = ((b1 - b0) * 0.8) / n;
+        A.slow = Array.from({ length: n }, (_, i) => b0 + ((b1 - b0) * (i + 0.8)) / n).map((to) => ({ from: to - turnOf * (1 - HOP_WAIT), to, seconds: SEEN_LEAP }));
       } else if (event) A.slow = [{ from: b0 + (b1 - b0) * this.reachBy.snap, to: b0 + (b1 - b0) * this.reachBy.hit, seconds: (this.solo ? SEEN_SOLO : this.intact ? SEEN_WHOLE : SEEN) * (1 + lastInRow * next) }];
     }
     if (this.weight) {

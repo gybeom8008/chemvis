@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { element } from '../../src/chem/elements';
 import { compile } from '../../src/engine/compile';
-import { ACROSS, GIVES, NEXT_AT, PAIR_ROOM, momentOf, reachOf, trackAt, type StepAnim, type Timeline } from '../../src/engine/timeline';
+import { ACROSS, GIVES, NEXT_AT, PAIR_ROOM, SEEN_LEAP, momentOf, reachOf, trackAt, type StepAnim, type Timeline } from '../../src/engine/timeline';
 import { StageView } from '../../src/render/view';
 import { CHAPTERS } from '../../src/tutorial/chapters';
 import { EXAMPLES } from '../../src/tutorial/examples';
@@ -168,6 +168,24 @@ describe('one electron that goes over', () => {
     expect(mid.plus).toBeGreaterThan(0.7);
     expect(mid.minus).toBeLessThan(0.3);
     expect(Math.min(last.plus, last.minus)).toBeGreaterThan(0.95);
+  });
+});
+
+describe('electrons that come out of an electrode', () => {
+  it('can be followed, and are there once: beside the ion that gets them, not as a pair of its own as well', () => {
+    const tl = all.find((x) => x.key === 't/cell')!.tl, draw = drawer(tl);
+    let seen = 0;
+    tl.steps.forEach((s, k) => {
+      const list = s.arrows.filter((ar) => ar.free);
+      if (!list.length) return;
+      expect(s.slow!.map((w) => w.seconds), `${k + 1}`).toEqual(list.map(() => SEEN_LEAP));
+      if (list[0].free!.dir !== 'fromPlate') return;
+      seen++;
+      const id = list[0].free!.atom, disc = discsOf(draw(k, s.phase!.b1 - 1e-4)).find((a) => a.id === id)!;
+      const near = dotsOf(draw(k, s.phase!.b1 - 1e-4)).filter((d) => Math.hypot(d.x - disc.x, d.y - disc.y) < disc.r + 12);
+      expect(near.length, `${k + 1}`).toBe(list.length);
+    });
+    expect(seen).toBe(1);
   });
 });
 

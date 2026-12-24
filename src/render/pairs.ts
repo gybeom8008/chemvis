@@ -1788,7 +1788,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
           const q = at((u * j) / nSeg);
           pts += `${f1(q.x)},${f1(q.y)} `;
         }
-        over.push(`<polyline class="etrail" points="${pts.trim()}" opacity="${f1(0.7 * fade)}"/>`);
+        // (whole: it goes out once the electron has come to rest.)
+        const seen = !inp.whole ? 1 : win.post ? 0 : 1 - smooth(clamp((hopTurn(turn) - 1) / 1.2, 0, 1));
+        if (seen > 0.01) over.push(`<polyline class="etrail" points="${pts.trim()}" opacity="${f1(0.7 * fade * seen)}"/>`);
       }
       if (gone && !there) electron(at(u), ' hot fly', 1, lerp(inp.whole ? 2.9 : FLY * inp.eScale, FLY * inp.eScale, smooth(clamp(8 * u * (1 - u), 0, 1))));
       // Beside the atom: before it leaves (it shows up as the change nears), or once it has arrived.
@@ -1944,6 +1946,8 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     if (nShift === 4 && !K) span.set(ar, i < 2 ? [0, 0.62] : [0.3, 1]);
     bound.push(ar);
   }
+  // (whole: the electrons that make an ion part of an electrode are drawn as they come, not a second time as a pair that comes up.)
+  const plated = new Set(inp.whole && step ? step.arrows.flatMap((ar) => (ar.free && !(ar.src && ar.dst) && step.after.atoms.get(ar.free.atom)?.lattice ? [ar.free.atom] : [])) : []);
   if (!step || !bound.length || step.events.length) {
     // Nothing is carried by electrons here. A change without them (a net reaction) fades from the old pouches to the new.
     if (step && win.during && !step.events.length && !step.stages) {
@@ -1956,7 +1960,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       }
       if (changed.size) {
         still(step.before, (id) => (changed.has(id) ? 1 - win.prog : step.appear.has(id) ? 0 : 1));
-        still(step.after, (id) => (changed.has(id) ? win.prog : step.appear.has(id) ? 1 : 0), undefined, undefined, 0, netNew);
+        still(step.after, (id) => (plated.has(id) ? 0 : changed.has(id) ? win.prog : step.appear.has(id) ? 1 : 0), undefined, undefined, 0, netNew);
         return finish({ under, over });
       }
     }
@@ -2697,6 +2701,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   // their old directions to their new ones while the others leave and arrive.
   for (const a of inp.atoms) {
     if (crowd(a.id) || a.lattice || aside(a.id)) continue;
+    if (plated.has(a.id)) continue;
     const op = opacity(a.id);
     if (!touched.has(a.id) && packed.has(a.id) && waking(a.id) <= 0) continue;
     if (!B.atoms.has(a.id) || !A.atoms.has(a.id)) {

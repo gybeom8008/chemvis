@@ -1,3 +1,4 @@
+// @ts-expect-error (Node's own module: the project has no type definitions for Node.)
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CHAPTERS } from '../../src/tutorial/chapters';

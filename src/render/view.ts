@@ -32,7 +32,7 @@ import { hashString } from '../util/rng';
 import { pressOf, turnAt, WHEEL } from '../engine/enzyme';
 import { channel, electronPair, leftBehind, pairOnWay, pumpBody, relayBody, synthase } from './enzyme';
 import { flapOpen, relayBox } from '../engine/relay';
-import { awakeIn, blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, gripsOf, stableDomains, stableFreeAngle, turnOf, type ChargeLaw } from './pairs';
+import { awakeIn, blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, gripsOf, stableDomains, stableFreeAngle, turnOf, type ChargeLaw, type Tide } from './pairs';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const f1 = (n: number) => n.toFixed(1);
@@ -647,7 +647,7 @@ export class StageView {
     // colour. Where the solvent itself is the subject (evaporation, ice), it keeps its colours.
     const quiet = tl.steps.some((s) => s.arrows.length > 0 || !!s.shifts?.length) ? 'quiet' : 'plain';
     if (this.svg.dataset.crowd !== quiet) this.svg.dataset.crowd = quiet;
-    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, solo: !!tl.solo, sucked: !!tl.follow && opt.pull !== 'lines', clock: opt.motion ? opt.clock : 0, ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
+    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, solo: !!tl.solo, flow: !!tl.flow, sucked: !!tl.follow && opt.pull !== 'lines', clock: opt.motion ? opt.clock : 0, ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
     if (clear && step) {
       // Heat first, then wakes: both lie under the molecules, which stay in sight at the very moment they change.
       if (opt.heat !== false) out.push(heatUnder(step, t, this.uid));
@@ -730,6 +730,7 @@ export class StageView {
     out.push(...moving.under);
 
     // Atoms.
+    let tides = 0;
     for (const a of atoms) {
       const p = pos.get(a.id)!;
       const e = element(a.el);
@@ -737,7 +738,8 @@ export class StageView {
       if (clear) {
         // Water that is held round an ion, or that is what the scene is about, shows which end of it is + and which −: that is what turns it.
         const q = this.lit.get(a.id) ?? (a.crowd && (!crowd || quiet === 'plain') ? leanOn(topo.atoms.has(a.id) ? topo : after, a) : 0);
-        out.push(...clearAtom(a, p, crowd, opacity(a.id), quiet === 'plain', q));
+        const tide = pairs?.tide?.get(a.id);
+        out.push(...clearAtom(a, p, crowd, opacity(a.id), quiet === 'plain', q, tide && { ...tide, id: `${this.uid}-tide${tides++}` }));
         continue;
       }
       const op = opacity(a.id) * (crowd ? 0.55 : 1);
@@ -2517,10 +2519,20 @@ function shadeOf(el: string): string {
 }
 
 /** An atom ('clear'): its shade, tinted as far as it is short of electrons (or has more of them). */
-function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean, q: number): string[] {
-  const tint = (100 * (crowd ? 0.45 : 0.7)) * (1 - Math.exp(-Math.max(0, Math.abs(q) - 0.03) / 0.38));
-  const fill = tint > 1 ? `color-mix(in srgb, var(--q-${q > 0 ? 'pos' : 'neg'}) ${tint.toFixed(0)}%, ${shadeOf(a.el)})` : shadeOf(a.el);
+function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean, q: number, tide?: Tide & { id: string }): string[] {
+  const colour = (x: number): string => {
+    const tint = (100 * (crowd ? 0.45 : 0.7)) * (1 - Math.exp(-Math.max(0, Math.abs(x) - 0.03) / 0.38));
+    return tint > 1 ? `color-mix(in srgb, var(--q-${x > 0 ? 'pos' : 'neg'}) ${tint.toFixed(0)}%, ${shadeOf(a.el)})` : shadeOf(a.el);
+  };
   const e = element(a.el);
+  // (CompileOptions.flow: while electrons go through it, it has its charge where they are: the front of it is seen to pass.)
+  let grad = '';
+  let fill = colour(q);
+  if (tide) {
+    const way = scale(fromAngle(tide.ang), e.r), [from, to] = [sub(p, way), add(p, way)];
+    grad = `<defs><linearGradient id="${tide.id}" gradientUnits="userSpaceOnUse" x1="${f1(from.x)}" y1="${f1(from.y)}" x2="${f1(to.x)}" y2="${f1(to.y)}">${tide.q.map((x, i) => `<stop offset="${(i / (tide.q.length - 1)).toFixed(3)}" style="stop-color:${colour(x)}"/>`).join('')}</linearGradient></defs>`;
+    fill = `url(#${tide.id})`;
+  }
   const at = `cx="${f1(p.x)}" cy="${f1(p.y)}" r="${e.r}"`;
   const size = writtenSize(a.el, e.r);
   const sym = (o: number) => `<text class="sym" x="${f1(p.x)}" y="${f1(p.y)}" dy="0.36em" font-size="${f1(size)}" opacity="${o.toFixed(2)}">${writtenOn(a.el)}</text>`;
@@ -2531,7 +2543,7 @@ function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean
       : [`<circle class="atom crowd" ${at} opacity="${o.toFixed(2)}"/>`];
   }
   return [
-    `<circle class="atom${METALS.has(a.el) ? ' metal' : ''}${a.lattice ? ' lat' : ''}" data-id="${a.id}" ${at} style="fill:${fill}" opacity="${op.toFixed(2)}"/>`,
+    `${grad}<circle class="atom${METALS.has(a.el) ? ' metal' : ''}${a.lattice ? ' lat' : ''}" data-id="${a.id}" ${at} style="fill:${fill}" opacity="${op.toFixed(2)}"/>`,
     sym(op),
   ];
 }

@@ -38,7 +38,7 @@ import { flung, jostled, reader, wagged, weightOf, yielded, type Disc, type Knoc
 import { GROOVES, IN, NOTCH, NOTCH_SECS, OUT, STROKE, WHEEL, pressOf, seenAt, shut, turnAt } from './enzyme';
 import { SEAT, along, behind, homing, inRelay, legOf, onWay, seatAt, tripsOf, wayOf, wireOf, type Relay, type Trip, relayBox } from './relay';
 import type { ArrowAnim, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
-import { HOP_WAIT, NEXT_AT, NEXT_SOLO, SEEN, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, hopProgress, inTurn, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
+import { GIVES, HOP_WAIT, NEXT_AT, NEXT_SOLO, SEEN, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, freedAt, hopProgress, inTurn, landsAt, momentOf, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
   type LeftBehind,
   sameFormula,
@@ -331,6 +331,15 @@ export interface CompileOptions {
    *  - The drawing puts the pair whose turn it is before everything else (pairs.ts, view.ts).
    */
   solo?: boolean;
+  /**
+   * With `solo`: what lets a bond go is the push of the electrons that come (docs/plan/depiction.md 2.18), the other
+   * side of the law by which they are drawn on.
+   *  - An atom is held by its old bond until that lets go, whoever has taken hold of it from the other side. Then the
+   *    two that were bonded fly apart at once, both of them, and not some time after.
+   *  - The drawing lets the charge go through an atom with the electrons: it comes in where they come in, reaches the
+   *    side of the old pair, presses on that, and goes out with it (pairs.ts, `flows`).
+   */
+  flow?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -385,6 +394,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.follow = ctx.grip && !!opts.follow;
   ctx.intact = ctx.follow && !!opts.intact;
   ctx.solo = ctx.intact && !!opts.solo;
+  ctx.flow = ctx.solo && !!opts.flow;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -450,7 +460,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
 
   if (ctx.errors.length) return { timeline: null, errors: ctx.errors, warnings: ctx.warnings };
   return {
-    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}) },
+    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(ctx.flow ? { flow: true } : {}) },
     errors: [],
     warnings: ctx.warnings,
   };
@@ -602,6 +612,8 @@ class Ctx {
   intact = false;
   /** See CompileOptions.solo. */
   solo = false;
+  /** See CompileOptions.flow. */
+  flow = false;
   /** The whole script: what a protein is for is known only from what is done with it later. */
   script: { header: Cmd[]; steps: StepAst[] } = { header: [], steps: [] };
   /** What changes in the middle of this step, and how it was before (StepAnim.stages). */
@@ -6737,12 +6749,20 @@ class Ctx {
     if (lastInRow > 0) A.chain = row;
     const next = this.solo ? NEXT_SOLO : NEXT_AT;
     if (lastInRow > 0 && this.solo) A.next = next;
+    /** (flow) The place in the row of the pair that lets `id` go: the one that leaves its bond to an atom it is no longer bonded to. */
+    const letBy = (id: string): number | undefined => {
+      const ranks = chained.flatMap((m, i) => (m.src.kind === 'bond' && [m.src.a, m.src.b].includes(id) && !(m.dst.kind === 'bond' ? [m.dst.a, m.dst.b] : [m.dst.a]).includes(id) && !this.w.bonds.has(bondKey(m.src.a, m.src.b!)) ? [row[i]] : []));
+      return ranks.length ? Math.max(...ranks) : undefined;
+    };
+    /** (flow) When the last bond that breaks in this event has let go, as a part of its window. */
+    const parted = this.flow && event ? chained.flatMap((m, i) => (m.src.kind === 'bond' && !this.w.bonds.has(bondKey(m.src.a, m.src.b!)) ? [momentOf(GIVES, this.reachBy, row[i], lastInRow, next)] : [])) : [];
+    const lets = parted.length ? Math.max(...parted) : undefined;
     if ((this.reach && A.phase && handed.size && !A.shifts?.length && !this.drift.length) || (event && A.phase)) {
       const was = A.phase.b1 - A.phase.b0;
       const now = Math.min(was, 0.27);
       A.phase.b1 = A.phase.b0 + now;
       // Stiff: what the hand-over sets off starts the moment the atom lands, like something let go under tension.
-      A.phase.c0 = this.stiff ? A.phase.b0 + now * this.reachBy.hit : A.phase.b1;
+      A.phase.c0 = this.stiff ? A.phase.b0 + now * (lets ?? this.reachBy.hit) : A.phase.b1;
       if (A.phase.c1 !== undefined) A.phase.c1 = Math.max(A.phase.c0 + 0.2, A.phase.c1 - (was - now) - (A.phase.b1 - A.phase.c0));
     }
     // (Weight: where nothing changes hands, room is made when the first thing arrives that needs it, not before.)
@@ -6754,6 +6774,8 @@ class Ctx {
     const clack = new Set<string>();
     /** (solo) The place in the row of the pair that brings the atoms of a molecule together: they come with it, not over the whole of the event. */
     const with_ = new Map<string, number>();
+    /** (flow) The place in the row of the pair that held them where they were: they come when that lets go. */
+    const heldBy = new Map<string, number>();
     if (event) {
       const done = new Set<string>();
       for (const [k, b] of this.w.bonds) {
@@ -6765,9 +6787,11 @@ class Ctx {
           const joins = made.filter(({ m }) => m.dst.kind === 'bond' && comp.includes(m.dst.a) && comp.includes(m.dst.b!));
           const rank = Math.min(...(joins.length ? joins : made).map((x) => x.rank));
           if (Number.isFinite(rank)) comp.forEach((x) => with_.set(x, rank));
+          const held = this.flow ? chained.flatMap((m, i) => (m.src.kind === 'bond' && row[i] >= rank && comp.includes(m.src.a) !== comp.includes(m.src.b!) ? [row[i]] : [])) : [];
+          if (held.length) comp.forEach((x) => heldBy.set(x, Math.min(...held)));
         }
         const body = comp.filter((x) => before.atoms.has(x) && !handed.has(x) && !this.causalMotion.has(x));
-        if (body.every((x) => dist(start.get(x)!, this.w.atoms.get(x)!) < 30 && !(prefix.get(x) && prefix.get(x)!.at(-1)!.t > A.phase!.b0 + 1e-6))) body.forEach((x) => this.eased.some((e) => e.id === x) || clack.add(x));
+        if (body.every((x) => dist(start.get(x)!, this.w.atoms.get(x)!) < (heldBy.has(x) ? (this.w.atoms.get(x)!.el === 'H' ? 90 : 60) : 30) && !(prefix.get(x) && prefix.get(x)!.at(-1)!.t > A.phase!.b0 + 1e-6))) body.forEach((x) => this.eased.some((e) => e.id === x) || clack.add(x));
       }
     }
     // The moments of the change window (0..1) at which a path is laid down; most of them in the instant, which is shown slowly.
@@ -6778,8 +6802,9 @@ class Ctx {
       const { b0, b1 } = A.phase!;
       const old = prefix.get(id);
       const tr: Keyframe[] = old ? old.filter((k) => k.t < b0) : [{ t: 0, x: before.atoms.get(id)!.x, y: before.atoms.get(id)!.y }];
-      const rank = with_.get(id);
-      for (const f of moments) tr.push({ t: b0 + (b1 - b0) * f, ...at(reachAt(rank === undefined ? f : inTurn(f, K, rank, lastInRow, next), K), b0 + (b1 - b0) * f) });
+      const rank = with_.get(id), held = heldBy.get(id);
+      const gone = (f: number) => (held !== undefined ? freedAt(f, K, held, lastInRow, next) : reachAt(rank === undefined ? f : inTurn(f, K, rank, lastInRow, next), K));
+      for (const f of moments) tr.push({ t: b0 + (b1 - b0) * f, ...at(gone(f), b0 + (b1 - b0) * f) });
       if (b1 < 1) tr.push({ t: 1, ...end });
       A.tracks.set(id, tr);
     };
@@ -6803,7 +6828,15 @@ class Ctx {
       const end = { x: at.x, y: at.y };
       if (!old && dist(b, end) < 1e-9) continue;
       if (clack.has(id)) {
-        clackTrack(id, (f) => lerpV(p, end, f), end);
+        // (flow: an H goes round the atom it is bonded to, which comes along at the same moment.)
+        const [was, now] = [neighbors(before, id), neighbors(this.w, id)];
+        const on = heldBy.has(id) && at.el === 'H' && was.length === 1 && now.length === 1 && was[0].id === now[0].id && clack.has(now[0].id) ? now[0].id : undefined;
+        if (on) {
+          const [c0, c1] = [start.get(on)!, this.w.atoms.get(on)!];
+          const [v0, v1] = [sub(p, c0), sub(end, c1)];
+          const turn = signedAng(angleOf(v0), angleOf(v1)), [r0, r1] = [Math.hypot(v0.x, v0.y), Math.hypot(v1.x, v1.y)];
+          clackTrack(id, (f) => add(lerpV(c0, c1, f), scale(fromAngle(angleOf(v0) + turn * f), lerp(r0, r1, f))), end);
+        } else clackTrack(id, (f) => lerpV(p, end, f), end);
         continue;
       }
       if (old && old.at(-1)!.t > c0 + 1e-6) {
@@ -6895,10 +6928,15 @@ class Ctx {
         const round = (t: number) => swing * pushed(clamp((t - c0) / Math.max(1e-9, c1 - c0), 0, 1));
         // (It comes across with the pair that takes it.)
         const turn = Math.max(0, ...chained.map((m, i) => (m.dst.kind === 'bond' && (m.dst.a === id || m.dst.b === id) && m.src.a !== id && m.src.b !== id ? row[i] : 0)));
+        const freed = this.flow ? letBy(id) : undefined;
+        // (flow: until it is let go it goes where the one that holds it goes.)
+        const holder = freed !== undefined ? neighbors(before, id)[0]?.id : undefined;
+        const from = (t: number, u: number): Vec => (holder && u <= 1 ? sub(add(A.tracks.has(holder) ? trackPos(A.tracks.get(holder)!, t) : this.w.atoms.get(holder)!, sub(p, start.get(holder)!)), partnerAt(t)) : o0);
         // Finely sampled: the crossing may take a hundredth of the step.
         for (const f of moments) {
           const t = b0 + (b1 - b0) * f;
-          tr.push({ t, ...add(partnerAt(t), rotate(lerpV(o0, land, this.reach ? reachAt(inTurn(f, by, turn, lastInRow, next), by) : snatchAt(f)), round(t))) });
+          const u = freed !== undefined ? freedAt(f, by, freed, lastInRow, next) : 0;
+          tr.push({ t, ...add(partnerAt(t), rotate(lerpV(from(t, u), land, freed !== undefined ? u : this.reach ? reachAt(inTurn(f, by, turn, lastInRow, next), by) : snatchAt(f)), round(t))) });
         }
         for (let i = 1; i <= 60; i++) {
           const t = b1 + (Math.max(c1, b1) - b1) * i / 60;
@@ -6909,8 +6947,10 @@ class Ctx {
         A.tracks.set(id, tr);
         const was = neighbors(before, id)[0]?.id;
         if (was) (A.handed ??= []).push({ id, from: was, to: partner, t0: b0, t1: b1, ...(this.reach ? { reach: this.reach } : {}) });
-        const hit = b0 + (b1 - b0) * (this.reach ? by.hit : SNATCH.hit);
-        A.strike = Math.max(A.strike ?? 0, hit);
+        const strike = b0 + (b1 - b0) * (this.reach ? by.hit : SNATCH.hit);
+        A.strike = Math.max(A.strike ?? 0, strike);
+        // (flow: the blow comes when it lands, and the other one when it is let go.)
+        const hit = freed !== undefined ? b0 + (b1 - b0) * landsAt(by, freed, lastInRow, next) : strike;
         // The taker gives a little under the blow and comes back.
         const dir = norm(scale(o0, -1));
         const body = component(before, partner).filter((x) => !handed.has(x));
@@ -6919,7 +6959,7 @@ class Ctx {
         // Stiff: the molecule that held it was under tension too, and springs back the other way when it lets go.
         if (springy && was) {
           const held = component(before, was).filter((x) => !handed.has(x) && this.w.atoms.has(x));
-          const off = b0 + (b1 - b0) * by.snap;
+          const off = b0 + (b1 - b0) * (freed !== undefined ? momentOf(GIVES, by, freed, lastInRow, next) : by.snap);
           jolts.push({ ids: this.group(held), at: placeAt(was, off), dir: scale(dir, -1), hit: off, amp: 3, springy });
         }
         continue;
@@ -7015,7 +7055,7 @@ class Ctx {
         if (left) throwers.push({ ids: component(this.w, left), at: { ...this.w.atoms.get(left)! }, dir: scale(norm(delta), -1) });
       }
       // (One event: what the reaction lets go is thrown off as it happens, not after everything has settled.)
-      const t0 = event ? c0 + 0.015 : Math.max(c1, A.phase?.b1 ?? 0);
+      const t0 = lets !== undefined ? c0 : event ? c0 + 0.015 : Math.max(c1, A.phase?.b1 ?? 0);
       const formedAt = new Map(d.ids.map((id) => [id, { x: this.w.atoms.get(id)!.x, y: this.w.atoms.get(id)!.y }]));
       for (const id of d.ids) {
         const at = this.w.atoms.get(id)!;
@@ -7027,9 +7067,14 @@ class Ctx {
         const own = event && this.weight && !sw ? A.tracks.get(id)?.map((k) => ({ ...k })) : undefined;
         const Of = sw ? formedAt.get(sw.oxygen) ?? formed : formed;
         const n = sw || own ? 240 : 80;
-        for (let i = 0; i <= n; i++) {
-          const t = t0 + (1 - t0) * i / n;
-          tr.push({ t, ...add(sw ? add(Of, rotate(sw.off, sw.angle * swung(t))) : own ? trackPos(own, t) : formed, scale(delta, leave(i / n))) });
+        const when = Array.from({ length: n + 1 }, (_, i) => t0 + (1 - t0) * i / n);
+        // (flow: it is thrown off within the instant, which is shown slowly.)
+        if (lets !== undefined) {
+          when.push(...moments.map((f) => A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * f).filter((t) => t > t0 && t < 1));
+          when.sort((p, q) => p - q);
+        }
+        for (const t of when) {
+          tr.push({ t, ...add(sw ? add(Of, rotate(sw.off, sw.angle * swung(t))) : own ? trackPos(own, t) : formed, scale(delta, leave((t - t0) / (1 - t0)))) });
         }
         shift(at, delta);
         A.tracks.set(id, tr);
@@ -7073,7 +7118,7 @@ class Ctx {
       // The more heat the reaction gives off, the harder everything is knocked.
       const force = A.heat === undefined ? 1 : A.heat < 0 ? 1 + 0.5 * Math.tanh(-A.heat / 80) : 0.85;
       for (const j of jolts) this.blow(j.ids, j.at(), j.dir, j.hit, force * (j.amp > 4 ? 1 : 0.75));
-      const at = A.strike ?? c0;
+      const at = lets !== undefined ? A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * lets : A.strike ?? c0;
       for (const j of throwers) this.blow(j.ids, j.at, j.dir, at, force * 0.8);
       // A bond that breaks between what is now two molecules: each is thrown back from the other.
       if (event && !handed.size) for (const [k, b] of before.bonds) {

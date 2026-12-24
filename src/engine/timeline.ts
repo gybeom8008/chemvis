@@ -263,12 +263,19 @@ export function onTurn(f: number, k: Reach, rank: number, last: number, next = N
  * (or has taken from them); `close`: how close it keeps to its atom; `ring`: the last trembling, as part of the
  * turn; `charge`: how far it has changed hands.
  */
-export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, pair = true): { ang: number; long: number; up: number; line: number; room: number; close: number; ring: number; charge: number } {
+export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, pair = true, flow = false): { ang: number; long: number; up: number; line: number; room: number; close: number; ring: number; charge: number } {
   const x = clamp((f - k.snap) / (k.hit - k.snap), 0, 1);
   const z = clamp((f - k.hit) / (1 - k.hit), 0, 1);
   const part = (a: number, b: number) => smooth(clamp((x - a) / (b - a), 0, 1));
   const charge = part(0, 1);
   const ring = 0.1 * Math.exp(-5 * z) * Math.sin(13 * z) * (1 - z);
+  if (how === 'leave' && flow) {
+    // (flow: it holds against the push, then it is off at once, fast at first, and turns to its place once it is clear.)
+    const y = clamp((x - GIVES) / (1 - GIVES), 0, 1);
+    const flies = (b: number) => 1 - Math.pow(1 - clamp(y / b, 0, 1), 3);
+    const turns = (a: number, b: number) => smooth(clamp((y - a) / (b - a), 0, 1));
+    return { up: flies(0.55), long: flies(0.5), ang: turns(0.12, 1), line: turns(0.12, 1), room: turns(0, 0.8), close: 0, ring, charge: turns(0, 0.62) };
+  }
   if (how === 'leave') return { up: part(0, 0.55), long: part(0.12, 0.66), ang: part(0.2, 1), line: part(0.2, 1), room: part(0.16, 0.8), close: 0, ring, charge };
   const r = clamp((f - k.start) / (k.snap - k.start), 0, 1);
   const lean = 1 - Math.pow(1 - r, 2.5);
@@ -276,6 +283,28 @@ export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, p
   if (how === 'take') return { up: with_(k.reachTo, part(0.05, 1)), long: with_(k.reachTo, part(0, 0.9)), ang: with_(k.reachTo, part(0, 0.8)), line: part(0, 0.85), room: part(0, 0.8), close: 0, ring: 0, charge };
   return { up: part(0.1, 0.9), long: part(0.1, 0.9), ang: with_(pair ? 0.05 : 0, part(0.12, 0.88)), line: part(0.12, 0.88), room: part(0.14, 0.8), close: part(0, 0.36) * (1 - part(0.64, 1)), ring: 0, charge };
 }
+
+/** CompileOptions.flow: the part of its turn for which a shared pair that is pushed out still holds. */
+export const GIVES = 0.28;
+/** CompileOptions.flow: the part of the turn of the pair that lets it go in which an atom gets across to what has taken it. */
+const ACROSS = 0.36;
+
+/** CompileOptions.flow: the moment of the event's window at which the pair with place `rank` in the row has gone the part `x` of its way. */
+export function momentOf(x: number, k: Reach, rank: number, last: number, next = NEXT_AT): number {
+  return k.snap + ((k.hit - k.snap) * (Math.max(0, rank) * next + x)) / (1 + Math.max(0, last) * next);
+}
+
+/**
+ * CompileOptions.flow. How far an atom that changes hands has come from the one to the other (as reachAt), when its old bond is
+ * the pair with place `rank`: that holds it, whoever has taken hold of it from the other side. The moment it lets go, the
+ * atom is across, pushed off by the one and drawn by the other. `landsAt`: when it is there.
+ */
+export function freedAt(f: number, k: Reach, rank: number, last: number, next = NEXT_AT): number {
+  if (f <= k.snap || f >= k.hit) return reachAt(f, k);
+  const x = last > 0 ? (inTurn(f, k, rank, last, next) - k.snap) / (k.hit - k.snap) : (f - k.snap) / (k.hit - k.snap);
+  return k.tug + (1 - k.tug) * Math.pow(clamp((x - GIVES) / ACROSS, 0, 1), 1.4);
+}
+export const landsAt = (k: Reach, rank: number, last: number, next = NEXT_AT): number => momentOf(GIVES + ACROSS, k, rank, last, next);
 
 /** How long (s) the crossing of one pair is shown to take, and how much a leap of a single electron. */
 export const SEEN = 0.42;
@@ -485,4 +514,6 @@ export interface Timeline {
   intact?: boolean;
   /** Compiled with CompileOptions.solo: the pair whose turn it is stands out, and the rest steps back. */
   solo?: boolean;
+  /** Compiled with CompileOptions.flow: charge goes through the atoms with the electrons, and pushes off what is in its way. */
+  flow?: boolean;
 }

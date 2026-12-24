@@ -51,13 +51,11 @@ const side = process.env.SIDE || 'new';
             const pouches = [...svg.querySelectorAll('line.pouch')]
               .map((l) => ({ a: { x: +l.getAttribute('x1'), y: +l.getAttribute('y1') }, b: { x: +l.getAttribute('x2'), y: +l.getAttribute('y2') }, hot: l.classList.contains('hot'), op: +(l.getAttribute('opacity') ?? 1) }))
               .filter((p) => p.op > 0.25);
-            // A pouch that is sucked toward another atom (src/render/pouch.ts) is an outline: from the middle of its foot to the middle of its end.
-            for (const l of svg.querySelectorAll('path.pouch.sucked')) {
-              const pts = l.getAttribute('d').slice(1, -1).split('L').map((q) => q.split(' ').map(Number));
-              const mid = (i, j) => ({ x: (pts[i][0] + pts[j][0]) / 2, y: (pts[i][1] + pts[j][1]) / 2 });
-              const n = pts.length;
+            // A pouch that is sucked toward an atom, or pushed off one (src/render/pouch.ts), is an outline: from the middle of its foot to the middle of its end.
+            for (const l of svg.querySelectorAll('path.pouch[data-way]')) {
+              const [x1, y1, x2, y2] = l.dataset.way.split(' ').map(Number);
               const op = +(l.getAttribute('opacity') ?? 1);
-              if (op > 0.25) pouches.push({ a: mid(0, n - 1), b: mid(n / 2 - 1, n / 2), hot: l.classList.contains('hot'), op, sucked: true });
+              if (op > 0.25) pouches.push({ a: { x: x1, y: y1 }, b: { x: x2, y: y2 }, hot: l.classList.contains('hot'), op, sucked: true });
             }
             for (const p of pouches) {
               p.len = Math.hypot(p.b.x - p.a.x, p.b.y - p.a.y);

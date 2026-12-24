@@ -18,11 +18,11 @@ crowd H2O in water 30
 mol w = H2O at 330,310
 mol a = HCl at 640,310
 
-step "물 분자가 HCl에 다가가요. 이때 O의 비공유 전자쌍은 HCl의 H 쪽을 향해 있어요"
+step "염화수소(HCl)의 H는 조금 +를 띠어요. 물 분자의 비공유 전자쌍(−)이 이 H에 끌려서, 두 분자가 서로 다가가요"
   approach w.O a.H
-step "O의 전자쌍이 H와 결합하고, H와 Cl을 잇던 전자쌍은 Cl에 남아요"
+step "물 분자의 O에 있던 전자쌍이 HCl의 H로 끌려가 새 O–H 결합이 돼요. H에 전자가 새로 들어오면, H–Cl 결합의 전자쌍은 밀려나 Cl에 남아요"
   transfer a.H to w.O
-step "이렇게 해서 하이드로늄 이온(H3O+)과 염화 이온(Cl-)이 생기고, 둘레의 물 분자가 두 이온을 둘러싸요"
+step "HCl의 H+가 물 분자로 옮겨 가 하이드로늄 이온(H3O+)과 염화 이온(Cl-)이 생겼어요. 둘레의 물 분자가 전하에 끌려 와 두 이온을 둘러싸요"
   solvate all
 `;
 // Solids. An ionic solid from its first pair of ions on, and a piece of metal that gives electrons to ions.
@@ -38,11 +38,11 @@ mol b3 = Cl- at 420,430
 
 step "물속에 은 이온(Ag+)과 염화 이온(Cl-)이 세 개씩 녹아 있어요"
   solvate all
-step "은 이온 하나와 염화 이온 하나가 물 분자를 떨치고 만나 고체가 돼요"
+step "은 이온(Ag+)과 염화 이온(Cl-)이 서로 끌려, 물 분자를 떨치고 만나 고체가 돼요"
   precipitate using a1 b1 as s
-step "다음 한 쌍은 이미 있는 고체에 붙어요"
+step "물에 녹아 있던 은 이온과 염화 이온 한 쌍이 염화 은(AgCl) 고체에 끌려 붙어요"
   precipitate using a2 b2 onto s
-step "마지막 한 쌍도 같은 고체에 붙어서 고체가 커져요"
+step "은 이온과 염화 이온이 고체에 더 붙을수록 염화 은(AgCl) 고체가 커져요"
   precipitate using a3 b3 onto s
 `;
 const METAL = `scene "아연 조각과 은 이온"
@@ -56,13 +56,13 @@ step "아연 조각이 은 이온(Ag+)이 녹아 있는 물에 들어 있어요.
   note m "아연 조각"
   solvate a1
   solvate a2
-step "은 이온 둘이 아연 조각의 표면에 닿아요"
+step "은 이온(Ag+) 둘이 아연 조각의 전자(−)에 끌려 표면에 닿아요"
   land a1 a2 on m3
-step "조각의 전자가 하나씩 은 이온으로 건너가요. 전자를 받은 은은 금속이 되어 표면에 붙어요"
+step "아연 조각의 전자가 표면에 닿은 은 이온(Ag+)으로 하나씩 끌려가요. 전자를 얻은 은은 금속이 되어 표면에 붙어요"
   hop m4.Zn -> a1.Ag
   hop m4.Zn -> a2.Ag
   join a1 a2 to m
-step "전자 둘을 내준 만큼, 아연 원자 하나가 이온(Zn2+)이 되어 물속으로 나와요"
+step "아연 조각에서 전자 둘이 빠져나가면, 아연 원자 하나가 이온(Zn2+)이 되어 물속으로 나와요"
   leave m4 from m
 `;
 const chapter = (id: string) => sceneOf(CHAPTERS.find((c) => c.id === id)!.script);
@@ -101,6 +101,7 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="together">여러 쌍이 거의 함께 움직이던 방식</option>
           <option value="lines-between">둘을 잇는 선이 있던 움직임</option>
           <option value="jumping">전자쌍이 순간에 바뀌던 움직임</option>
           <option value="atonce">한순간에 바뀌던 움직임</option>
@@ -111,7 +112,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>옮겨 가는 전자쌍 하나만 또렷하고 나머지는 물러남</small>
+        <figcaption>검토할 방식 <small>들어온 전자가 옛 전자쌍을 밀어내고, 색도 전자를 따라 흐름</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -134,23 +135,24 @@ app.innerHTML = `
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(s) as T;
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
-oldStage.solo = false;
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (all pairs of an event nearly at once, everything else as strong as they), or an older way.
+// Left: the state just before the change under review (a pair draws back by itself, an atom changes its colour all over), or an older way.
 const setLeft = (v: string) => {
-  const which = v === 'lines-between' || v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
+  const which = v === 'together' || v === 'lines-between' || v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
   // (Each older way is without what came after it.)
-  const age = ['prev', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
-  oldStage.look = age <= 4 ? 'clear' : 'color';
-  oldStage.weight = oldStage.grip = age <= 3;
-  oldStage.follow = age <= 2;
-  oldStage.intact = age <= 1;
-  oldStage.pull = age <= 0 ? 'pouch' : 'lines';
+  const age = ['prev', 'together', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
+  oldStage.look = age <= 5 ? 'clear' : 'color';
+  oldStage.weight = oldStage.grip = age <= 4;
+  oldStage.follow = age <= 3;
+  oldStage.intact = age <= 2;
+  oldStage.pull = age <= 1 ? 'pouch' : 'lines';
+  oldStage.solo = age <= 0;
+  oldStage.flow = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. One pair moves at a time, and all else steps back while it does (docs/plan/depiction.md 2.17).
+// Right: under review. Electrons that come push off those that are there, and charge goes through the atoms with them (docs/plan/depiction.md 2.18).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

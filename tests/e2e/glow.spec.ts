@@ -116,7 +116,7 @@ test('전하 색: 주소와 버튼으로 색을 바꿔도 재생 단계와 시�
   const fill = () => svg.evaluate((root) => getComputedStyle(root.querySelector('text.ionq.pos')!).fill);
   const position = async () => ({ caption: await page.locator('.say').textContent(), time: await page.locator('#scrub').inputValue() });
   const before = await position();
-  expect(before.caption).toContain('두 용액을 섞으면');
+  expect(before.caption).toContain('용액을 섞으면');
   expect(before.time).toBe('370');
   // 공개 API에 state가 없으므로 단계마다 다른 설명과 시간 슬라이더를 함께 비교한다.
   const negativeFill = await fill();

@@ -44,6 +44,8 @@ export interface Pull {
 
 const f1 = (x: number) => (Math.round(x * 10) / 10).toString();
 const f2 = (x: number) => (Math.round(x * 100) / 100).toString();
+/** Written on an outline for the checks (tools/cross.cjs, tests): the middle of its foot and the middle of its end. */
+const wayOf = (foot: Vec, tip: Vec) => `${f1(foot.x)} ${f1(foot.y)} ${f1(tip.x)} ${f1(tip.y)}`;
 const delta = (a: number, b: number) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 /** How much further the end of a pouch comes, and its electrons with it, under the strongest pull. */
 const GIVE = 11;
@@ -107,7 +109,9 @@ export function pulledPouch(b: Pulled, p: Pull): { edge: string; fill: string; l
   const M = 14;
   // (Closer together toward the end, where it is round when nothing pulls.)
   const stops = [...Array(M + 1)].map((_, i) => L * (1 - Math.pow(1 - i / M, 1.7)));
-  const path = [...stops.map((s) => side(s, -width(s))), ...stops.reverse().map((s) => side(s, width(s)))];
+  const w0 = width(0);
+  const heel = b.bulge ? [] : [0.15, 0.35, 0.5, 0.65, 0.85].map((x) => add(b.foot, add(scale(u, -w0 * Math.sin(Math.PI * x)), scale(perp(u), w0 * Math.cos(Math.PI * x)))));
+  const path = [...stops.map((s) => side(s, -width(s))), ...stops.reverse().map((s) => side(s, width(s))), ...heel];
   const d = `M${path.map((v) => `${f1(v.x)} ${f1(v.y)}`).join('L')}`;
   const tip = point(L).c;
   const open = f2(1 - q);
@@ -136,9 +140,63 @@ export function pulledPouch(b: Pulled, p: Pull): { edge: string; fill: string; l
   }
   return {
     edge: `<defs>${grad(`${p.id}e`, edge)}</defs><path class="pedge sucked${p.cls}" d="${d}" style="fill:none;stroke:url(#${p.id}e);stroke-width:2.6px;stroke-linejoin:round" opacity="${f2(p.op)}"/>`,
-    fill: `<defs>${grad(p.id, fill)}</defs><path class="pouch sucked${p.cls}" data-lines="${p.lines}" d="${d}Z" style="stroke:none;fill:url(#${p.id})" opacity="${f2(p.op)}"/>`,
+    fill: `<defs>${grad(p.id, fill)}</defs><path class="pouch sucked${p.cls}" data-lines="${p.lines}" data-way="${wayOf(b.foot, tip)}" d="${d}Z" style="stroke:none;fill:url(#${p.id})" opacity="${f2(p.op)}"/>`,
     lines: strokes.join(''),
     up: sub2(point(b.up + GIVE_UP * p.f).c, heart),
+  };
+}
+
+export interface Push {
+  /** How strong it is now (0: not at all, 1: as strong as it gets). */
+  f: number;
+  /** What it comes from: the centre of the atom whose electrons press on it, and its radius. */
+  at: Vec;
+  rim: number;
+  id: string;
+  cls: string;
+  /** 0: a pair at rest, 1: one on its way. */
+  tint: number;
+  op: number;
+}
+/** How far (px) the face of a pouch is pressed off the atom that pushes on it, and by how much it grows wider there. */
+const OFF = 3.4, SWELL = 2.4;
+/**
+ * The other side of the same law (docs/plan/depiction.md 2.18): electrons that are pushed by electrons. Where what is
+ * drawn on narrows and comes open, what is pushed is pressed flat: its face is hollowed out along the edge of the
+ * atom that pushes, it grows a little wider, and its colour is densest there.
+ */
+export function pressedPouch(b: Pulled, p: Push): { edge: string; fill: string } {
+  const f = clamp(p.f, 0, 1);
+  const u = fromAngle(b.ang), n = perp(u);
+  const hw = b.wide / 2, wide = hw + SWELL * f;
+  const v = sub2(p.at, b.foot);
+  const [far, off] = [v.x * u.x + v.y * u.y, v.x * n.x + v.y * n.y];
+  const r = p.rim + OFF * f, round = 4.2;
+  const face = (k: number): number => {
+    const x = (k / wide) * hw;
+    const cap = b.long + Math.sqrt(Math.max(0, hw * hw - x * x));
+    const c = Math.max(0, Math.abs(k) - (wide - round)) / round;
+    const flat = far - Math.sqrt(Math.max(0, r * r - (k - off) * (k - off))) - round * (1 - Math.sqrt(Math.max(0, 1 - c * c)));
+    return Math.max(1, lerp(cap, Math.min(cap, flat), f));
+  };
+  const at = (s: number, k: number): string => {
+    const q = add(add(b.foot, scale(u, s)), scale(n, k));
+    return `${f1(q.x)} ${f1(q.y)}`;
+  };
+  const M = 16;
+  const ks = [...Array(M + 1)].map((_, i) => wide * Math.sin(Math.PI * (i / M - 0.5)));
+  const [l, h] = [face(-wide), face(wide)];
+  const side = (end: number, way: number) => [0, 0.5, 0.8].map((x) => at(end * x, way * lerp(hw, wide, smooth(x))));
+  // (Its foot is round, as that of every pouch: it may stand out beside the atom it is on.)
+  const foot = [0.15, 0.35, 0.5, 0.65, 0.85].map((x) => at(-hw * Math.sin(Math.PI * x), hw * Math.cos(Math.PI * x)));
+  const d = `M${[...side(l, -1), ...ks.map((k) => at(face(k), k)), ...side(h, 1).reverse(), ...foot].join('L')}Z`;
+  const tip = add(b.foot, scale(u, face(0)));
+  const grad = (id: string, colour: string, dense: number) =>
+    `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f1(b.foot.x)}" y1="${f1(b.foot.y)}" x2="${f1(tip.x)}" y2="${f1(tip.y)}"><stop offset="0.45" style="stop-color:${colour}"/><stop offset="1" style="stop-color:color-mix(in srgb, var(--q-neg) ${Math.round(dense * f * 100)}%, ${colour})"/></linearGradient>`;
+  const [fill, edge] = [tinted('pouch', p.tint), tinted('pouch-edge', p.tint)];
+  return {
+    edge: `<defs>${grad(`${p.id}e`, edge, 0.6)}</defs><path class="pedge pressed${p.cls}" d="${d}" style="fill:none;stroke:url(#${p.id}e);stroke-width:2.6px;stroke-linejoin:round" opacity="${f2(p.op)}"/>`,
+    fill: `<defs>${grad(p.id, fill, 0.5)}</defs><path class="pouch pressed${p.cls}" data-way="${wayOf(b.foot, tip)}" d="${d}" style="stroke:none;fill:url(#${p.id})" opacity="${f2(p.op)}"/>`,
   };
 }
 const sub2 = (a: Vec, b: Vec): Vec => ({ x: a.x - b.x, y: a.y - b.y });

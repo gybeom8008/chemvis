@@ -15,7 +15,7 @@ import { electronDomains } from '../chem/geometry';
 import { AFTERGLOW, NEXT_AT, bodyGoes, hopFlight, inTurn, onTurn, plateSlot, reachOf, reachPairs, snatchPairs, trackAt, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
 import { component, formalCharge, type Atom, type World } from '../engine/world';
 import { add, clamp, dist, fromAngle, lerp, lerpV, norm, perp, scale, smooth, sub, type Vec } from '../util/math';
-import { GIVE_UP, pullAt, pulledPouch, tinted } from './pouch';
+import { GIVE_UP, pressedPouch, pullAt, pulledPouch, tinted } from './pouch';
 
 export interface PairWin {
   pre: boolean;
@@ -73,6 +73,8 @@ export interface PairsInput {
   intact?: boolean;
   /** The scene was compiled with CompileOptions.solo: the pair whose turn it is stands out, one after another. */
   solo?: boolean;
+  /** The scene was compiled with CompileOptions.flow: charge goes through the atoms with the electrons, and pushes off what is in its way. */
+  flow?: boolean;
   /** What attracts is told by the pouch of the electrons alone, which is sucked toward the other atom (pouch.ts). Needs `follow`. */
   sucked?: boolean;
   /** Seconds, for what runs while nothing else changes (the speed lines of a pull). */
@@ -389,6 +391,14 @@ function shareAt(a: Atom, b: Atom): number {
   return 0.5 + 0.22 * clamp((eb - ea) / 1.4, -1, 1);
 }
 
+/** (flow) An atom that electrons are going through: its charge along the line of their way, evenly from the far side (0) to the side at `ang`. */
+export interface Tide {
+  ang: number;
+  q: number[];
+}
+/** (flow) How wide the front is with which electrons go through an atom, as a part of the atom. */
+const FRONT = 0.8;
+
 export interface PairsOutput {
   /** Drawn under the atoms: the pouches. */
   under: string[];
@@ -404,6 +414,8 @@ export interface PairsOutput {
   now?: Map<string, number>;
   /** How far the change of bonds has come at this moment (0..1), while electrons move. */
   turn?: number;
+  /** (flow) The atoms that electrons are going through at this moment. */
+  tide?: Map<string, Tide>;
   /** (solo) How far the charge of these atoms together has become what the change makes it (0..1): with the last pair that comes to them or goes. Null: none does. */
   told?: (ids: string[]) => number | null;
 }
@@ -1032,6 +1044,15 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const at = `x1="${f1(p.x)}" y1="${f1(p.y)}" x2="${f1(q.x)}" y2="${f1(q.y)}"`;
     if (clear) edges.push(`<line class="pedge${cls}" ${at} stroke-width="${f1(w + 2.6)}" opacity="${op.toFixed(2)}"/>`);
     under.push(`<line class="pouch${cls}"${of ? ` data-a="${of}"` : ''} ${at} stroke-width="${f1(w)}" opacity="${clear ? op.toFixed(2) : f1(op)}"/>`);
+    return { foot: p, end: q, w, cls, op, edge: edges.length - 1, fill: under.length - 1, dots: [] };
+  };
+  let pushCount = 0;
+  /** (flow) The same, pressed flat at its far end by the electrons of another atom. */
+  const pressed = (p: Vec, q: Vec, ang: number, w: number, cls: string, op: number, by: { f: number; at: Vec; rim: number }): Drawn | undefined => {
+    if (op <= 0.01) return undefined;
+    const s = pressedPouch({ foot: p, ang, long: dist(p, q), wide: w, up: 0 }, { ...by, id: `${inp.uid ?? 'p'}-push${pushCount++}`, cls, tint: cls.includes('hot') ? 1 : 0, op });
+    edges.push(s.edge);
+    under.push(s.fill);
     return { foot: p, end: q, w, cls, op, edge: edges.length - 1, fill: under.length - 1, dots: [] };
   };
   const electron = (p: Vec, cls: string, op: number, r = DOT, of = '', on?: Drawn) => {
@@ -2132,6 +2153,26 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   // An electron counts for the atom that holds it; a shared one counts half for each of the two.
   // So an atom turns positive exactly as far as its pair has gone out to another atom, and
   // negative as far as a shared pair has drawn back onto it.
+  /**
+   * (flow) What goes into each atom and out of it at this moment: how much charge that will make in all (+ where electrons
+   * are lost), how far it has gone, and on which side of the atom the electrons come in or go out.
+   */
+  const flows = new Map<string, { c: number; g: number; ang: number }[]>();
+  /**
+   * (flow) The charge of an atom at its edge in the direction `ang` (`deep` 1), or on the way there from its middle. Electrons
+   * go through it as a front: those that come fill it from the side they come in by, those that go leave it from the far side first.
+   */
+  const chargeAt = (id: string, now: number, ang: number, deep = 1): number => {
+    let q = now;
+    for (const { c, g, ang: side } of flows.get(id) ?? []) {
+      const along = deep * Math.cos(ang - (c < 0 ? side : side + Math.PI));
+      q += c * (smooth(clamp((g * (1 + FRONT) - (1 - along) / 2) / FRONT, 0, 1)) - g);
+    }
+    return q;
+  };
+  /** (flow) How many electrons more than before there are at the edge of an atom in the direction `ang`: they are what pushes. */
+  const crowdedAt = (id: string, ang: number): number =>
+    (flows.get(id) ?? []).reduce((sum, { c, g, ang: side }) => sum - c * smooth(clamp((g * (1 + FRONT) - (1 - Math.cos(ang - (c < 0 ? side : side + Math.PI))) / 2) / FRONT, 0, 1)), 0);
   const chargeNow = (): Map<string, number> | undefined => {
     if (!inp.cause || !win.during) return undefined;
     const share = (E: ElectronEnd, id: string) => (E.kind === 'bond' ? (E.a === id || E.b === id ? 0.5 : 0) : E.a === id ? 1 : 0);
@@ -2145,11 +2186,16 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const [f0, f1] = span.get(m.ar) ?? [0, 1];
       const lf = clamp((win.frac - f0) / (f1 - f0), 0, 1);
       const tm = timing(m.ar, lf);
-      const g = tm.charge ?? (S.kind === 'bond' && D.kind === 'atom' ? tm.let : D.kind === 'bond' ? tm.take : smooth(lf));
+      const g = (inp.flow ? ways.get(m)?.charge : undefined) ?? tm.charge ?? (S.kind === 'bond' && D.kind === 'atom' ? tm.let : D.kind === 'bond' ? tm.take : smooth(lf));
       return { leave: g, arrive: g };
     };
     const delta = new Map<string, number>();
     const total = new Map<string, number>();
+    // (flow: a bond that is shared out electron by electron, one to each of its atoms, makes nothing + or −, on the way neither.)
+    const evenly = (id: string): boolean => {
+      const own = moves.filter((m) => [m.ar.src!.a, m.ar.src!.b, m.ar.dst!.a, m.ar.dst!.b].includes(id));
+      return own.every((m) => !m.pair) && Math.abs(own.reduce((sum, m) => sum + share(m.ar.src!, id) - share(m.ar.dst!, id), 0)) < 1e-9;
+    };
     const gSum = new Map<string, number>();
     const gN = new Map<string, number>();
     for (const m of moves) {
@@ -2158,8 +2204,16 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const n = m.pair ? 2 : 1;
       const g = prog(m);
       for (const id of new Set([S.a, S.b, D.a, D.b].filter(Boolean) as string[])) {
+        if (inp.flow && evenly(id)) continue;
         const lose = n * share(S, id);
         const gain = n * share(D, id);
+        if (inp.flow && lose !== gain && pos.has(id)) {
+          const ends = [S.a, S.b, D.a, D.b].filter((x): x is string => !!x && x !== id);
+          // (The atom at the other end of its way: the one that holds it all along, or for that one the one it comes from or goes to.)
+          const hold = [S.a, S.b].find((x) => !!x && (x === D.a || x === D.b));
+          const other = hold && hold !== id ? hold : ends[0];
+          if (other && pos.has(other)) (flows.get(id) ?? flows.set(id, []).get(id)!).push({ c: lose - gain, g: lose > gain ? g.leave : g.arrive, ang: angOf(pos.get(id)!, pos.get(other)!) });
+        }
         delta.set(id, (delta.get(id) ?? 0) + lose * g.leave - gain * g.arrive);
         total.set(id, (total.get(id) ?? 0) + lose - gain);
         gSum.set(id, (gSum.get(id) ?? 0) + (g.leave + g.arrive) / 2);
@@ -2268,7 +2322,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const [S, D] = [m.ar.src!, m.ar.dst!];
     const how = S.kind !== 'bond' ? 'take' : D.kind === 'atom' ? 'leave' : 'swing';
     const h = handedBy(m.ar);
-    const w = bodyGoes(how, clockOf(m.ar, win.frac), h?.reach ? reachOf(h.reach) : K, m.pair);
+    const w = bodyGoes(how, clockOf(m.ar, win.frac), h?.reach ? reachOf(h.reach) : K, m.pair, inp.flow);
     ways.set(m, w);
     if (D.kind === 'bond') joined.set(keyOf(D.a, D.b!), w.charge);
     for (const [E, room] of [[S, w.room], [D, w.room]] as const) {
@@ -2279,6 +2333,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       else (turnAt.get(E.a) ?? turnAt.set(E.a, []).get(E.a)!).push(w.ang);
     }
   }
+  const nowQ = chargeNow();
   /** The strand `o` of the bond hold–other as a Body on `hold`. (`o` along the normal seen from the atom whose name comes first; `side`: a single electron.) */
   const strandBody = (hold: string, other: string, o: number, n: number, side = 0): Body | null => {
     const [p, q] = [pos.get(hold), pos.get(other)];
@@ -2306,7 +2361,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     long: lerp(p.long, q.long, w.long), wide: lerp(p.wide, q.wide, w.long), up: lerp(p.up, q.up, w.up),
     line: p.line + turn * w.line, dot: lerp(p.dot, q.dot, w.line), aside: lerp(p.aside, q.aside, w.ang), off: lerp(p.off, q.off, w.line),
   });
-  const drawBody = (hold: string, b: Body, pair: boolean, cls: string, op: number, dots = true): Seat => {
+  const drawBody = (hold: string, b: Body, pair: boolean, cls: string, op: number, dots = true, push?: { f: number; at: Vec; rim: number }): Seat => {
     const u = fromAngle(b.ang);
     const at = pos.get(hold)!;
     const big = b.big ?? 1;
@@ -2320,7 +2375,8 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       up += Math.max(0, free - near);
     }
     const c = add(foot, scale(u, up));
-    const body = pouch(foot, add(foot, scale(u, Math.max(b.long, up))), b.wide * (1 + (big - 1) * 0.7), cls, op);
+    const [end, wide] = [add(foot, scale(u, Math.max(b.long, up))), b.wide * (1 + (big - 1) * 0.7)];
+    const body = push && push.f > 0.02 ? pressed(foot, end, b.ang, wide, cls, op, push) : pouch(foot, end, wide, cls, op);
     const s = fromAngle(b.line, pair ? side : b.off);
     if (dots) {
       electron(add(c, s), cls, op, dot, '', body);
@@ -2527,14 +2583,27 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const ring = clamp(angDelta(p.ang, q.ang), -1.2, 1.2) * went.ring;
       now.ang += ring;
       now.foot += ring;
+      // (flow: the electrons that have come into the atom it is bonded to press on it, from the side they have reached.)
+      let push: { f: number; at: Vec; rim: number } | undefined;
+      const from = inp.flow && S.kind === 'bond' && D.kind === 'atom' ? (S.a === hold ? S.b! : S.a) : undefined;
+      if (from && pos.has(from)) {
+        const [ph, px] = [pos.get(hold)!, pos.get(from)!];
+        const faces = angOf(ph, px);
+        const gap = dist(ph, px) - R(from) - (now.far + now.long + now.wide / 2);
+        const f = clamp(crowdedAt(from, faces + Math.PI) / 0.7, 0, 1) * clamp(1 - Math.max(0, gap) / 18, 0, 1) * clamp(Math.cos(angDelta(now.ang, faces)) * 2 - 1, 0, 1);
+        if (f > 0.02) {
+          push = { f, at: px, rim: R(from) };
+          now.up -= 3 * f * (n === 2 ? 1 : 0.6);
+        }
+      }
       if (!solo) carried.set(m, drawBody(hold, now, m.pair, ' hot', opacity(hold)));
       else {
         // The one to follow is larger and has the colour of what moves; before its turn and after it, it is a pair like any other.
         const h = stands(m.ar);
         // (The first one stands out by and by while it holds on, not all at once as the event begins.)
         now.big = 1 + 0.24 * h * (win.during ? smooth(clamp(win.frac / K!.snap, 0, 1)) : 1);
-        const plain = h < 0.98 ? drawBody(hold, now, m.pair, '', opacity(hold)) : null;
-        const hot = h > 0.02 ? drawBody(hold, now, m.pair, ' hot', opacity(hold) * h) : null;
+        const plain = h < 0.98 ? drawBody(hold, now, m.pair, '', opacity(hold), true, push) : null;
+        const hot = h > 0.02 ? drawBody(hold, now, m.pair, ' hot', opacity(hold) * h, true, push) : null;
         carried.set(m, hot && plain ? { ...hot, also: plain.body } : (hot ?? plain)!);
       }
       continue;
@@ -2668,6 +2737,22 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     else electron(add(c, lat), ' hot', op);
   }
 
+  /** (flow) The atoms that electrons are going through, each with its charge from the one side of it to the other. */
+  const tides = (): Map<string, Tide> | undefined => {
+    if (!inp.flow || !nowQ) return undefined;
+    const out = new Map<string, Tide>();
+    for (const [id, list] of flows) {
+      const a = byId.get(id);
+      if (!a || a.lattice || !nowQ.has(id)) continue;
+      // Along the way of what is most on the move.
+      const main = list.reduce((p, q) => (Math.abs(q.c) * q.g * (1 - q.g) > Math.abs(p.c) * p.g * (1 - p.g) ? q : p));
+      const ang = main.ang;
+      const q = Array.from({ length: 9 }, (_, i) => chargeAt(id, nowQ.get(id)!, i < 4 ? ang + Math.PI : ang, Math.abs(i - 4) / 4));
+      if (Math.max(...q) - Math.min(...q) > 0.03) out.set(id, { ang, q });
+    }
+    return out;
+  };
+
   // Electrons that fly, one after another. Each is drawn the whole time: waiting, on its way, or arrived.
   const charges = new Map<string, number>();
   const bump = (id: string, d: number) => {
@@ -2708,5 +2793,5 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     electron(c, flying ? ' hot fly' : ' hot', 1, flying ? FLY * inp.eScale : DOT);
   }
 
-  return finish({ told, under, over, charges, avoid, now: chargeNow(), turn: e });
+  return finish({ told, under, over, charges, avoid, now: nowQ, tide: tides(), turn: e });
 }

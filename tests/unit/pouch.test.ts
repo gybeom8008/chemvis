@@ -31,11 +31,8 @@ const drawer = (tl: Timeline) => {
 };
 /** The pouches that are drawn on: where each stands, how far its end is from there and which way, and how many lines it has. */
 const sucked = (html: string) =>
-  [...html.matchAll(/class="pouch sucked[^"]*" data-lines="(\d+)" d="M([^"]*)Z"/g)].map((m) => {
-    const p = m[2].split('L').map((q) => q.split(' ').map(Number));
-    const n = p.length;
-    const [x, y] = [(p[0][0] + p[n - 1][0]) / 2, (p[0][1] + p[n - 1][1]) / 2];
-    const [ex, ey] = [(p[n / 2 - 1][0] + p[n / 2][0]) / 2, (p[n / 2 - 1][1] + p[n / 2][1]) / 2];
+  [...html.matchAll(/class="pouch sucked[^"]*" data-lines="(\d+)" data-way="([^"]*)"/g)].map((m) => {
+    const [x, y, ex, ey] = m[2].split(' ').map(Number);
     return { x, y, far: Math.hypot(ex - x, ey - y), ang: Math.atan2(ey - y, ex - x), lines: +m[1] };
   });
 const scenes = ['neutralization', 'acid-hcl', 'base-nh3', 'substitution', 'addition', 'coordination', 'radical', 'ionic', 'condensation', 'x/limestone'];

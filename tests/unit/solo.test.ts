@@ -12,7 +12,7 @@ import { EXAMPLES } from '../../src/tutorial/examples';
  * all but arrived, everything else steps back meanwhile, and a pair never swings across another.
  */
 const load = (src: string): Timeline => {
-  const r = compile(src, { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true, intact: true, solo: true });
+  const r = compile(src, { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true, intact: true, solo: true, flow: true });
   expect(r.errors).toEqual([]);
   return r.timeline!;
 };

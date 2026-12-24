@@ -4957,35 +4957,114 @@ class Ctx {
 
   /**
    * The way of a water's O to the place `spot` beside the molecule `mol`: straight, or else round one corner. It stays in the
-   * picture, on its side of a membrane and out of an enzyme. Null if there is no such way. `was`: the molecule before it made room.
+   * picture, on its side of a membrane and out of an enzyme. Null if there is no such way.
    * `cost`: how long the way is, and how close it passes by the molecule.
    */
-  waysTo(spot: Vec, mol: Atom[], was: Atom[]): (from: Vec) => { way: Vec[]; cost: number } | null {
-    const turned = was.filter((x) => mol.some((o) => o.id === x.id && dist(o, x) > 1));
-    const both = [...mol, ...turned];
-    const clear = (p: Vec, q: Vec) => this.wayIn(p, q, mol) && this.around(p, q).length === 2 && (!this.stage.membrane || this.sideOf(p) === this.sideOf(q));
+  waysTo(spot: Vec, mol: Atom[]): (from: Vec) => { way: Vec[]; cost: number } | null {
+    const clear = (p: Vec, q: Vec) => this.wayIn(p, q, mol) && (!this.stage.membrane || (this.sideOf(p) === this.sideOf(q) && this.pastEnzyme([p, q], p, 2)));
     // (Its H stand out from it: a way that leaves room for them is worth being longer, up to where it goes in.)
-    const most = turned.length ? 34 : 18;
-    const room = (p: Vec, q: Vec) => Math.min(most, ...Array.from({ length: 13 }, (_, i) => lerpV(p, q, i / 12)).filter((v) => dist(v, spot) > 46).flatMap((v) => both.map((x) => dist(v, x) - element(x.el).r - element('O').r)));
+    const room = (p: Vec, q: Vec) => Math.min(18, ...Array.from({ length: 13 }, (_, i) => lerpV(p, q, i / 12)).filter((v) => dist(v, spot) > 46).flatMap((v) => mol.map((x) => dist(v, x) - element(x.el).r - element('O').r)));
     let corners: Vec[] | null = null;
     return (from) => {
-      const straight = clear(from, spot) ? { way: [from, spot], cost: dist(from, spot) + (turned.length ? 8 * (most - room(from, spot)) : 0) } : null;
-      if (straight && !turned.length) return straight;
+      if (clear(from, spot)) return { way: [from, spot], cost: dist(from, spot) };
       if (!corners) {
         corners = [];
         for (let x = 40; x <= this.stage.width - 40; x += 20) for (let y = 40; y <= this.stage.height - 34; y += 20) if (clear({ x, y }, spot)) corners.push({ x, y });
       }
-      const by = corners.map((q) => ({ q, l: dist(from, q) + dist(q, spot) })).sort((p, q) => p.l - q.l).filter(({ q }) => clear(from, q)).slice(0, 80)
-        .map(({ q, l }) => ({ q, l: l + 8 * (most - Math.min(room(from, q), room(q, spot))) })).sort((p, q) => p.l - q.l)[0];
-      return by && !(straight && straight.cost <= by.l + 40) ? { way: [from, by.q, spot], cost: by.l + 40 } : straight;
+      let by: { q: Vec; l: number } | null = null;
+      for (const { q, l } of corners.map((q) => ({ q, l: dist(from, q) + dist(q, spot) })).sort((p, q) => p.l - q.l)) {
+        // (From the shortest on: once one is found that costs less than the next is long, none can be better.)
+        if (by && by.l <= l) break;
+        if (!clear(from, q)) continue;
+        const cost = l + 8 * (18 - Math.min(room(from, q), room(q, spot)));
+        if (!by || cost < by.l) by = { q, l: cost };
+      }
+      return by ? { way: [from, by.q, spot], cost: by.l + 40 } : null;
     };
+  }
+
+  /**
+   * How a water comes to split the bond A–B where A has to make room for it (besideBond): on which side, by which way
+   * (straight, or round one corner), with which H toward B, and how soon that has turned there. Each is tried out: the
+   * molecule makes room as the water comes, and what is wanted is the shortest way on which none touches another, nor the
+   * walls of an enzyme, nor what else is about.
+   * `under`: only if it costs less than this. Null if there is none, or if A has nothing to make room with.
+   */
+  comeIn(water: string[], A: string, B: string, under = Infinity): { side: number; way: Vec[]; toB: string; turnBy: number; cost: number } | null {
+    const STEPS = 24;
+    const [a, b] = [A, B].map((id) => this.w.atoms.get(id)!);
+    const mol = component(this.w, A).map((id) => this.w.atoms.get(id)!);
+    const atoms = water.map((id) => this.w.atoms.get(id)!);
+    const O = atoms.find((x) => x.el === 'O')!, Hs = atoms.filter((x) => x.el === 'H');
+    const radii = mol.map((x) => element(x.el).r), [iA, iB] = [a, b].map((x) => mol.indexOf(x));
+    const m = this.stage.membrane;
+    const passes = (p: Vec, q: Vec) => !m || this.sideOf(p) === this.sideOf(q);
+    const others = [...this.w.atoms.values()].filter((x) => !x.gone && x.el !== 'H' && !mol.includes(x) && !atoms.includes(x));
+    // (The pocket is open below: a little way into it there is room.)
+    const walls = this.w.proteins.filter((p) => m && p.kind === 'synthase').flatMap((p) => {
+      const { box: { x, y, w, h }, wall } = pressOf(p.x, m!);
+      return [[x, y, p.x + 26, y + h], [p.x + 26, y, wall, y + h - 24], [wall, y, x + w, y + h]];
+    });
+    let best: ReturnType<Ctx['comeIn']> = null;
+    let least = under;
+    for (const side of [1, -1]) {
+      const { spot, moved } = this.besideBond(A, B, side);
+      if (!moved.length) return null;
+      if (dist(O, spot) >= least) continue;
+      // Where each atom of the molecule is after each part of the way.
+      const turned = new Map(moved.flatMap((m) => m.ids.map((id) => [id, m.angle] as const)));
+      const there = Array.from({ length: STEPS }, (_, k) => mol.map((x) => (turned.has(x.id) ? add(a, rotate(sub(x, a), turned.get(x.id)! * madeRoom((k + 1) / STEPS))) : { x: x.x, y: x.y })));
+      /** What an atom of the water with radius r costs at p after part k. (`own`: the one it is to be bonded to, which it may come as near to as `near`.) */
+      const touch = (k: number, p: Vec, r: number, own: number, near: number): number => {
+        let over = Math.max(0, p.y + r + 4 - this.stage.height, r + 4 - p.y);
+        for (let i = 0; i < mol.length; i++) {
+          const least = i === own ? near : r + radii[i], dx = p.x - there[k][i].x, dy = p.y - there[k][i].y;
+          if (dx * dx + dy * dy < (least - over) ** 2) over = Math.max(over, least - Math.sqrt(dx * dx + dy * dy));
+        }
+        for (const [x0, y0, x1, y1] of walls) over = Math.max(over, r - Math.hypot(p.x - clamp(p.x, x0, x1), p.y - clamp(p.y, y0, y1)));
+        let past = 0;
+        for (const x of others) {
+          const dx = p.x - x.x, dy = p.y - x.y;
+          if (dx * dx + dy * dy < (r + 20) ** 2) past += 20;
+        }
+        // (A touch may be worth a shorter way; to be seen lying over each other is not.)
+        return past + (over * over) / 2 + (over > 4.5 ? 200 : 0);
+      };
+      const turns = Hs.flatMap((h) => {
+        const rot = signedAng(angleOf(sub(h, O)), angleOf(sub(b, spot)));
+        const near = dist(add(spot, rotate(sub(h, O), rot)), b) - 1;
+        return [0.8, 0.5].map((turnBy) => ({ h, rot, near, turnBy, off: Array.from({ length: STEPS }, (_, k) => Hs.map((x) => rotate(sub(x, O), rot * smooth(Math.min(1, (k + 1) / STEPS / turnBy))))) }));
+      });
+      const ways: { way: Vec[]; l: number }[] = passes(O, spot) ? [{ way: [{ x: O.x, y: O.y }, spot], l: dist(O, spot) }] : [];
+      for (let x = 40; x <= this.stage.width - 40; x += 30) for (let y = 40; y <= this.stage.height - 34; y += 30) {
+        const q = { x, y }, l = dist(O, q) + dist(q, spot) + 40;
+        if (l < least && dist(O, q) > 30 && dist(q, spot) > 30) ways.push({ way: [{ x: O.x, y: O.y }, q, spot], l });
+      }
+      ways.sort((p, q) => p.l - q.l);
+      for (const { way, l } of ways) {
+        if (l >= least) break;
+        const path = rounded(way, 2);
+        const at: Vec[] = [];
+        let alone = l;
+        for (let k = STEPS - 1; k >= 0 && alone < least; k--) alone += touch(k, (at[k] = polyAt(path, (k + 1) / STEPS)), element('O').r, iA, 0);
+        if (alone >= least || (way.length > 2 && !(passes(O, way[1]) && passes(way[1], spot)))) continue;
+        for (const { h, rot, near, turnBy, off } of turns) {
+          let cost = alone + Math.abs(rot) * 12;
+          for (let k = STEPS - 1; k >= 0 && cost < least; k--) Hs.forEach((x, i) => (cost += touch(k, add(at[k], off[k][i]), element('H').r, x === h ? iB : -1, near)));
+          if (cost >= least) continue;
+          least = cost;
+          best = { side, way, toB: h.id, turnBy, cost };
+        }
+      }
+    }
+    return best;
   }
 
   /**
    * Where the O of a water comes to split the bond A–B: beside A, in the opening next to B. An atom that has four
    * bonds has no such opening: the three that stay go round it, in the order in which they stand, until the
    * five are evenly spaced. `mol`: the molecule as it then is; `moved`: what has to go round A for it.
-   * `side`: on that side of the bond (1, −1), if there is about as much room there as on the other.
+   * `side`: on that side of the bond (1, −1), and not on the one that has more room.
    */
   besideBond(A: string, B: string, side?: number): { spot: Vec; mol: Atom[]; moved: { ids: string[]; angle: number }[] } {
     const Aat = this.w.atoms.get(A)!;
@@ -5013,8 +5092,7 @@ class Ctx {
           return { spot, mol: there, moved, score: score(spot, there) };
         });
         const best = ways[0].score >= ways[1].score ? 0 : 1;
-        const asked = side === undefined ? best : side > 0 ? 0 : 1;
-        return ways[ways[asked].score > ways[best].score - 8 ? asked : best];
+        return ways[side === undefined ? best : side > 0 ? 0 : 1];
       }
     }
     const angs = nb.map((id) => angleOf(sub(this.w.atoms.get(id)!, Aat))).sort((p, q) => p - q);
@@ -5035,31 +5113,25 @@ class Ctx {
    * The water that splits the bond A–B (CompileOptions.encounter): of the free water molecules the
    * one that has the shortest straight way to where it goes in beside A, and has to turn least.
    */
-  waterSide: number | undefined;
   waterAtHand(A: string, B: string): string[] | null {
     const Bpos = this.w.atoms.get(B)!;
-    // (The same place as `hydrolysis` chooses; where A has to make room, the side that the water gets to more easily.)
-    const stood = component(this.w, A).map((id) => this.w.atoms.get(id)!);
-    const places = (this.besideBond(A, B).moved.length ? [1, -1] : [undefined]).map((side) => {
-      const { spot, mol } = this.besideBond(A, B, side);
-      return { side, spot, wayFrom: this.waysTo(spot, mol, stood) };
-    });
-    this.waterSide = undefined;
+    // (The same place as `hydrolysis` chooses.)
+    const { spot, mol, moved } = this.besideBond(A, B);
+    const wayFrom = this.waysTo(spot, mol);
     const attached = new Set([...this.w.attached.values()].flat());
     let best: string[] | null = null;
     let least = Infinity;
-    for (const c of allComponents(this.w)) {
-      if (formulaOf(this.w, c) !== 'H2O' || c.some((x) => attached.has(x) || this.A.tracks.has(x))) continue;
-      const O = c.map((id) => this.w.atoms.get(id)!).find((x) => x.el === 'O')!;
+    const waters = allComponents(this.w).filter((c) => formulaOf(this.w, c) === 'H2O' && !c.some((x) => attached.has(x) || this.A.tracks.has(x)))
+      .map((c) => ({ c, O: c.map((id) => this.w.atoms.get(id)!).find((x) => x.el === 'O')! })).sort((p, q) => dist(p.O, Bpos) - dist(q.O, Bpos));
+    for (const { c, O } of waters) {
       const H = c.map((id) => this.w.atoms.get(id)!).filter((x) => x.el === 'H').sort((p, q) => dist(p, Bpos) - dist(q, Bpos))[0];
-      for (const { side, spot, wayFrom } of places) {
-        const turn = Math.abs(signedAng(angleOf(sub(H, O)), angleOf(sub(Bpos, spot))));
-        const cost = (wayFrom(O)?.cost ?? dist(O, spot) + 500) + turn * 12;
-        if (cost < least) {
-          least = cost;
-          best = c;
-          this.waterSide = side;
-        }
+      const turn = Math.abs(signedAng(angleOf(sub(H, O)), angleOf(sub(Bpos, spot))));
+      // (No way is shorter than the straight one: one that is too far off even so is not looked at.)
+      if (!moved.length && dist(O, spot) + turn * 12 >= least) continue;
+      const cost = moved.length ? this.comeIn(c, A, B, least)?.cost ?? Infinity : (wayFrom(O)?.cost ?? dist(O, spot) + 500) + turn * 12;
+      if (cost < least) {
+        least = cost;
+        best = c;
       }
     }
     return best;
@@ -5103,33 +5175,28 @@ class Ctx {
       // The water comes right up first: its O beside A, in the opening next to B, with the H that
       // B will take turned towards B. Then its pairs only have a bond's length to reach.
       const Aat = this.w.atoms.get(A)!;
-      const { spot, mol, moved } = this.besideBond(A, B, atHand ? this.waterSide : undefined);
-      const stood = component(this.w, A).map((id) => ({ ...this.w.atoms.get(id)! }));
+      const come = this.encounter ? this.comeIn(water, A, B) : null;
+      const { spot, mol, moved } = this.besideBond(A, B, come?.side);
       const from = { x: O.x, y: O.y };
       if (moved.length) {
-        // Either H may be the one that B takes: the one that leaves the other where there is room for it.
-        const roomFor = (h: Atom) => {
-          const other = Hs.find((x) => x !== h)!;
-          const p = add(spot, rotate(sub(other, from), signedAng(angleOf(sub(h, O)), angleOf(sub(Bpos, spot)))));
-          return Math.min(element('O').r + element('H').r + 6, ...mol.map((o) => dist(o, p)));
-        };
-        if (roomFor(Hs[1]) > roomFor(Hs[0]) + 1) hToB = Hs[1];
+        // (Either H may be the one that B takes.)
+        if (come) hToB = Hs.find((h) => h.id === come.toB)!;
         // They make room as the water comes near, and only then.
         const law = drawn(dist(from, spot));
         for (const { ids, angle } of moved) for (const id of ids) {
           const at = this.w.atoms.get(id)!, off = sub(at, Aat);
           this.A.tracks.set(id, Array.from({ length: 121 }, (_, i) => {
             const f = clamp(law(i / 120), 0, 1);
-            return { t: (i / 120) * 0.36, ...add(Aat, rotate(off, angle * smooth(clamp((f - 0.4) / 0.6, 0, 1)))) };
+            return { t: (i / 120) * 0.36, ...add(Aat, rotate(off, angle * madeRoom(f))) };
           }));
           Object.assign(at, add(Aat, rotate(off, angle)));
         }
         this.fifth.add(A);
       }
       const rot = signedAng(angleOf(sub(hToB, O)), angleOf(sub(Bpos, spot)));
-      const way = this.encounter ? this.waysTo(spot, mol, stood)(from)?.way : null;
-      if (way?.length === 3) {
-        this.moveGroup(water, from, rounded(way, 2), rot, 0, 0.36, 0.8, 'pull');
+      const way = come?.way ?? (this.encounter ? this.waysTo(spot, mol)(from)?.way : null);
+      if (come || way?.length === 3) {
+        this.moveGroup(water, from, rounded(way!, 2), rot, 0, 0.36, come?.turnBy ?? 0.8, 'pull');
       } else if (this.encounter && this.wayIn(from, spot, mol)) {
         // Drawn straight in, turning as it comes: nothing goes round the molecule.
         const was = new Map(water.map((id) => [id, { x: this.w.atoms.get(id)!.x, y: this.w.atoms.get(id)!.y }]));
@@ -5335,10 +5402,15 @@ class Ctx {
     this.moveGroup(comp, by, dist(mouth, site) > 1 ? [by, mouth, site] : [by, site], 0, caught, t1, 1, 'pull');
   }
 
+  /** Does this path stay out of the head of an ATP synthase? (What lies at its edge, at `from`, may leave it.) */
+  pastEnzyme(path: Vec[], from: Vec, room = 12): boolean {
+    return path.slice(1).every((q, i) => Array.from({ length: 21 }, (_, k) => lerpV(path[i], q, k / 20)).every((x) => !this.inEnzyme(x, room) || dist(x, from) < 30));
+  }
+
   /** The way from one place to another, round the head of an ATP synthase if that is between them. */
   around(from: Vec, to: Vec): Vec[] {
     const m = this.stage.membrane;
-    const clear = (path: Vec[]) => path.slice(1).every((q, i) => Array.from({ length: 21 }, (_, k) => lerpV(path[i], q, k / 20)).every((x) => !this.inEnzyme(x, 12) || dist(x, from) < 30));
+    const clear = (path: Vec[]) => this.pastEnzyme(path, from);
     if (!m || clear([from, to])) return [from, to];
     for (const p of this.w.proteins) {
       if (p.kind !== 'synthase') continue;
@@ -7367,6 +7439,9 @@ function drawn(way: number): (u: number) => number {
     return 1 + give * Math.exp(-4.5 * y) * Math.sin(10 * y) * (1 - y);
   };
 }
+
+/** How far those round an atom have gone to make room for one that has come the part f of its way: only as it comes near. */
+const madeRoom = (f: number): number => smooth(clamp((f - 0.4) / 0.6, 0, 1));
 
 function pushed(u: number): number {
   return 1 - Math.pow(1 - clamp(u, 0, 1), 3);

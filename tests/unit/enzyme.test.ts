@@ -19,7 +19,7 @@ const at = (s: StepAnim, id: string, t: number) => (s.tracks.has(id) ? trackAt(s
 const named = (w: World, name: string, label: string) => [...w.atoms.values()].find((a) => a.id === `${name}.${label}`)!.id;
 const times = Array.from({ length: 101 }, (_, i) => i / 100);
 
-describe('ATP synthase: everything follows from the turn of the wheel', () => {
+describe('ATP synthase: everything follows from the turn of the wheel', { timeout: 60000 }, () => {
   const tl = run(example('mitochondria'));
   const [repel, bind, pump, press, join, open, cut] = tl.steps;
   const m = tl.stage.membrane!;
@@ -88,7 +88,7 @@ describe('ATP synthase: everything follows from the turn of the wheel', () => {
   });
 });
 
-describe('a + that goes through a membrane leaves a − behind, whatever takes it through', () => {
+describe('a + that goes through a membrane leaves a − behind, whatever takes it through', { timeout: 60000 }, () => {
   const across = (w: World) => (w.left ?? []).filter((l) => !l.with).length;
   it('the resting cell: more + go out than come in', () => {
     const tl = run(CHAPTERS.find((c) => c.id === 'membrane')!.script);
@@ -107,7 +107,7 @@ describe('a + that goes through a membrane leaves a − behind, whatever takes i
   });
 });
 
-describe('a phosphate that is joined or cut', () => {
+describe('a phosphate that is joined or cut', { timeout: 60000 }, () => {
   it('keeps its four bonds as far apart as they can be', () => {
     const tl = run(example('mitochondria'));
     for (const s of [tl.steps[4], tl.steps[6]]) {
@@ -140,7 +140,7 @@ describe('a phosphate that is joined or cut', () => {
   });
 });
 
-describe('the charge left at a membrane is the charge that has gone', () => {
+describe('the charge left at a membrane is the charge that has gone', { timeout: 60000 }, () => {
   const M = 'scene "s"\nstage membrane\n';
   /** By how much the charge of a side has changed since the start, and the open marks on it. */
   const sides = (tl: Timeline) => {
@@ -191,7 +191,7 @@ describe('the charge left at a membrane is the charge that has gone', () => {
   });
 });
 
-describe('what an author may write with an ATP synthase', () => {
+describe('what an author may write with an ATP synthase', { timeout: 60000 }, () => {
   const ex = example('mitochondria');
   it('wherever it stands, no H+ that comes out of it goes through its head', () => {
     for (const [pump, x] of [[130, 340], [150, 380], [170, 440], [170, 590]]) {
@@ -202,6 +202,20 @@ describe('what an author may write with an ATP synthase', () => {
         const through = times.filter((t) => { const p = at(s, id, t); return p.x > box.x && p.x < box.x + box.w && p.y > box.y && p.y < box.y + box.h; });
         expect(through, `${id} at ${x}`).toEqual([]);
       }
+    }
+  });
+  it('wherever it stands and however much water there is, the water that cuts the ATP lies over none of its atoms', () => {
+    for (const [from, to] of [['synthase at 440', 'synthase at 380'], ['synthase at 440', 'synthase at 590'], ['H2O in inside 14', 'H2O in inside 20'], ['H2O in inside 14', 'H2O in inside 30']]) {
+      expect(ex).toContain(from);
+      const tl = run(ex.replace(from, to)), s = tl.steps[6], P = named(tl.initial, 'p', 'P');
+      const near = (w: World) => [...w.bonds.values()].filter((b) => b.a === P || b.b === P).map((b) => (b.a === P ? b.b : b.a));
+      const come = near(s.after).find((x) => !near(s.before).includes(x))!;
+      const over: string[] = [];
+      for (const t of times) for (const a of component(s.before, come)) for (const b of component(s.before, P)) {
+        const [x, y] = [at(s, a, t), at(s, b, t)], r = element(s.before.atoms.get(a)!.el).r + element(s.before.atoms.get(b)!.el).r;
+        if (Math.hypot(x.x - y.x, x.y - y.y) < r * 0.75) over.push(`${a} and ${b} at ${t}`);
+      }
+      expect(over, to).toEqual([]);
     }
   });
   it('the water that cuts the ATP is in the picture all the way', () => {

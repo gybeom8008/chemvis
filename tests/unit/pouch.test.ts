@@ -99,7 +99,7 @@ describe('a pull is told by the pouch alone', () => {
 
 describe('the shape of a pouch that is drawn on', () => {
   const rest = { foot: { x: 0, y: 0 }, ang: 0, long: 7.5, wide: 13, up: 7.5 };
-  const pull = (f: number, more: Partial<Pull> = {}): Pull => ({ f, lines: 4, to: { x: 60, y: 0 }, rim: 11, clock: 0, id: 'x', cls: '', tint: f, op: 1, ...more });
+  const pull = (f: number, more: Partial<Pull> = {}): Pull => ({ f, lines: 4, to: { x: 60, y: 0 }, rim: 11, id: 'x', cls: '', tint: f, op: 1, ...more });
   const end = (f: number, more: Partial<Pull> = {}) => sucked(pulledPouch(rest, pull(f, more)).fill)[0];
 
   it('gives a little and no more, and is the pouch at rest when nothing pulls', () => {

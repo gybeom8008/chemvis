@@ -109,44 +109,93 @@ describe('electrons that come push off those that are there', () => {
   });
 });
 
-/** The colours across an atom, from the one end of its gradient to the other, as (colour name, percent). */
-const across = (html: string, id: string): { x: number; y: number; q: number[] } | null => {
-  const fill = html.match(new RegExp(`data-id="${id}"[^>]*style="fill:url\\(#([^)]+)\\)"`))?.[1];
-  if (!fill) return null;
-  const g = html.match(new RegExp(`<linearGradient id="${fill}"([^>]*)>(.*?)</linearGradient>`))!;
-  const v = (k: string) => +g[1].match(new RegExp(` ${k}="([^"]+)"`))![1];
-  return { x: v('x2') - v('x1'), y: v('y2') - v('y1'), q: [...g[2].matchAll(/stop-color:(?:color-mix\(in srgb, var\(--q-(pos|neg)\) (\d+)%|[^"]*)/g)].map((m) => (m[1] ? (m[1] === 'pos' ? 1 : -1) * +m[2] : 0)) };
+/** The colour of an atom as signed percents (+: red, −: blue). `to`: the way from its middle to the pair its electrons are off to; `q`: from that side to the far one; `mean`: over all of its disc. */
+const colours = (html: string, id: string): { to: { x: number; y: number }; q: number[]; mean: number } | null => {
+  const m = html.match(new RegExp(`data-id="${id}" cx="([^"]+)" cy="([^"]+)" r="([^"]+)" style="fill:([^"]+)"`));
+  if (!m) return null;
+  const signed = (c: string) => { const p = c.match(/var\(--q-(pos|neg)\) (\d+)%/); return p ? (p[1] === 'pos' ? 1 : -1) * +p[2] : 0; };
+  const url = m[4].match(/url\(#([^)]+)\)/)?.[1];
+  if (!url) return { to: { x: 0, y: 0 }, q: [signed(m[4])], mean: signed(m[4]) };
+  const g = html.match(new RegExp(`<radialGradient id="${url}"([^>]*)>(.*?)</radialGradient>`))!, v = (k: string) => +g[1].match(new RegExp(` ${k}="([^"]+)"`))![1];
+  const stops = [...g[2].matchAll(/offset="([^"]+)" style="stop-color:([^"]*)"/g)].map((x) => ({ o: +x[1], q: signed(x[2]) }));
+  const [x, y, r] = [+m[1], +m[2], +m[3]], n = 24;
+  let [sum, all] = [0, 0];
+  for (let i = 0; i < n * n; i++) {
+    const [p, q] = [(2 * ((i % n) + 0.5)) / n - 1, (2 * (Math.floor(i / n) + 0.5)) / n - 1];
+    if (p * p + q * q > 1) continue;
+    const o = Math.hypot(x + p * r - v('cx'), y + q * r - v('cy')) / v('r'), k = Math.max(1, stops.findIndex((s) => s.o >= o));
+    const [a, b] = [stops[k - 1], stops[k]];
+    sum += a.q + (b.q - a.q) * Math.max(0, Math.min(1, (o - a.o) / (b.o - a.o)));
+    all++;
+  }
+  return { to: { x: v('cx') - x, y: v('cy') - y }, q: stops.map((s) => s.q), mean: sum / all };
 };
 
-describe('charge goes through an atom with the electrons', () => {
+describe('the electrons of an atom are where the pairs pull or push them', () => {
   const NEUTRAL = scene('t/neutralization'), SUBST = scene('t/substitution');
   const event = (tl: Timeline) => tl.steps.findIndex((s) => s.slow?.length && breaks(s).length);
+  const toward = (s: StepAnim, a: string, b: string, t: number) => { const [p, q] = [at(s, a, t), at(s, b, t)], d = Math.hypot(q.x - p.x, q.y - p.y); return { x: (q.x - p.x) / d, y: (q.y - p.y) / d }; };
+  const facing = (c: { to: { x: number; y: number } }, u: { x: number; y: number }) => (c.to.x * u.x + c.to.y * u.y) / Math.hypot(c.to.x, c.to.y);
 
-  it('comes in on the side the electrons come from, and goes out on the side they leave by', () => {
+  it('unlike colours face each other where a pair is drawn, like ones where it is pushed off', () => {
     const k = event(NEUTRAL), s = NEUTRAL.steps[k], draw = drawer(NEUTRAL);
     const [taker, h, keeper] = ['b.O', 'a.H1', 'a.O'];
-    // Halfway through the turn of the first pair: H is blue where the taker is and not yet on its other side.
-    const come = across(draw(k, when(s, 0, 0.5)), h)!;
-    const way = (id: string, t: number) => { const [p, q] = [at(s, h, t), at(s, id, t)]; return { x: q.x - p.x, y: q.y - p.y }; };
-    const to = way(taker, when(s, 0, 0.5));
-    const facing = come.x * to.x + come.y * to.y > 0 ? come.q : [...come.q].reverse();
-    expect(facing.at(-1)!).toBeLessThan(-30);
-    expect(facing[0]).toBeGreaterThan(-10);
-    // As the old pair goes, H keeps its blue longest on the side it goes by.
-    const t = when(s, 1, GIVES + 0.3 * (1 - GIVES));
-    const gone = across(draw(k, t), h)!, out = way(keeper, t);
-    const side = gone.x * out.x + gone.y * out.y > 0 ? gone.q : [...gone.q].reverse();
-    expect(side.at(-1)!).toBeLessThan(side[0] - 15);
-    // And the one that keeps the pair turns blue from that side on.
-    const kept = across(draw(k, t), keeper)!, from = { x: -out.x, y: -out.y };
-    const fill = kept.x * from.x + kept.y * from.y > 0 ? kept.q : [...kept.q].reverse();
-    expect(fill.at(-1)!).toBeLessThan(fill[0] - 15);
+    // As the pair closes on H: the one that gives it has its blue on the side of H.
+    const t0 = when(s, 0, 0.55), giver = colours(draw(k, t0), taker)!;
+    expect(facing(giver, toward(s, taker, h, t0))).toBeGreaterThan(0.9);
+    expect(giver.q[0]).toBeLessThan(giver.q.at(-1)! - 15);
+    // While the old bond holds: H is red to the pair that has come and blue to the one that has to go.
+    const t1 = when(s, 1, GIVES * 0.8), through = colours(draw(k, t1), h)!;
+    expect(facing(through, toward(s, h, keeper, t1))).toBeGreaterThan(0.9);
+    expect(through.q[0]).toBeLessThan(-10);
+    expect(through.q.at(-1)!).toBeGreaterThan(50);
+    // As that goes: the one that keeps it turns blue from its side on.
+    const t2 = when(s, 1, GIVES + 0.3 * (1 - GIVES)), kept = colours(draw(k, t2), keeper)!;
+    expect(facing(kept, toward(s, keeper, h, t2))).toBeGreaterThan(0.9);
+    expect(kept.q[0]).toBeLessThan(kept.q.at(-1)! - 15);
   });
 
-  it('is of one colour all over again when nothing moves', () => {
+  it('an atom that only passes electrons on is as much + or − all the while, in every reaction', () => {
+    let seen = 0;
+    for (const { key, s, tl, k } of steps) {
+      if (s.arrows.some((ar) => ar.kind === 'single')) continue;
+      const draw = drawer(tl);
+      for (const x of breaks(s).filter((b) => b.rank > 0)) {
+        const id = x.keeps === x.a ? x.b : x.a;
+        const mean = (t: number) => colours(draw(k, t), id)?.mean;
+        const [q0, q1] = [mean(s.slow![0].from - 1e-4), mean(s.slow!.at(-1)!.to)];
+        if (q0 === undefined || q1 === undefined) continue;
+        seen++;
+        for (let i = 1; i < 24; i++) {
+          const q = mean(s.slow![0].from + ((s.slow!.at(-1)!.to - s.slow![0].from) * i) / 24)!;
+          expect(q, `${key} ${id} ${i}`).toBeGreaterThan(Math.min(q0, q1) - 2.5);
+          expect(q, `${key} ${id} ${i}`).toBeLessThan(Math.max(q0, q1) + 2.5);
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(15);
+  }, 60000);
+
+  it('the pull alone draws them to its side, before anything goes over, and only in the two it is between', () => {
+    const of = (html: string) => [...html.matchAll(/data-id="([^"]+)"[^>]*style="fill:url\(#[^"]*-lean\d+\)"/g)].map((m) => m[1]).sort();
+    for (const [tl, taker, giver] of [[NEUTRAL, 'a.H1', 'b.O'], [SUBST, 'm.C', 'n.N']] as const) {
+      const k = event(tl), s = tl.steps[k], draw = drawer(tl);
+      for (const t of [s.phase!.b0 - 0.01, s.phase!.b0 + 0.001]) {
+        const html = draw(k, t), [g, h] = [colours(html, giver)!, colours(html, taker)!];
+        expect(of(html)).toEqual([giver, taker].sort());
+        expect(facing(g, toward(s, giver, taker, t))).toBeGreaterThan(0.8);
+        expect(g.q[0]).toBeLessThan(g.q.at(-1)!);
+        // (Red to the pair: its bluer side is the far one.)
+        expect(facing(h, toward(s, taker, giver, t))).toBeLessThan(-0.8);
+      }
+      expect(of(draw(k, when(s, 0, 0.55)))).toContain(giver);
+    }
+  });
+
+  it('is of one colour all over again when nothing moves and nothing pulls', () => {
     for (const tl of [NEUTRAL, SUBST]) {
       const k = event(tl), s = tl.steps[k], draw = drawer(tl);
-      for (const t of [s.phase!.b0 - 0.01, s.phase!.b0 + 0.001, s.phase!.b1 + 0.01, 1]) expect(draw(k, t)).not.toMatch(/-tide\d/);
+      for (const t of [s.phase!.b1 + 0.01, 1]) expect(draw(k, t)).not.toMatch(/-lean\d/);
     }
   });
 
@@ -157,16 +206,14 @@ describe('charge goes through an atom with the electrons', () => {
         if (!s.slow?.length || s.stages || !(breaks(s).length || s.arrows.some((ar) => ar.kind === 'single' && ar.src?.kind !== 'bond' && ar.dst?.kind === 'atom'))) return;
         for (const { from, to, seconds } of s.slow) {
           const n = Math.round(seconds * 60);
-          let last = new Map<string, number[]>();
+          let last = new Map<string, number>();
           for (let i = 0; i <= n; i++) {
-            const html = draw(k, from + ((to - from) * i) / n);
-            const now = new Map<string, number[]>();
+            const html = draw(k, from + ((to - from) * i) / n), now = new Map<string, number>();
             for (const id of new Set(movesOf(s).flatMap((m) => [m.src.a, m.src.b, m.dst.a, m.dst.b].filter((x): x is string => !!x)))) {
-              const g = across(html, id);
-              const flat = html.match(new RegExp(`data-id="${id}"[^>]*style="fill:color-mix\\(in srgb, var\\(--q-(pos|neg)\\) (\\d+)%`));
-              now.set(id, g ? g.q : [flat ? (flat[1] === 'pos' ? 1 : -1) * +flat[2] : 0]);
-              const mean = (q: number[]) => q.reduce((x, y) => x + y, 0) / q.length;
-              if (last.has(id)) expect(Math.abs(mean(now.get(id)!) - mean(last.get(id)!)), `${key} ${k + 1} ${id} frame ${i}`).toBeLessThan(16);
+              const c = colours(html, id);
+              if (!c) continue;
+              now.set(id, c.mean);
+              if (last.has(id)) expect(Math.abs(c.mean - last.get(id)!), `${key} ${k + 1} ${id} frame ${i}`).toBeLessThan(16);
             }
             last = now;
           }
@@ -178,8 +225,8 @@ describe('charge goes through an atom with the electrons', () => {
   it('a bond that is shared out electron by electron makes nothing + or −', () => {
     const tl = scene('t/radical'), draw = drawer(tl);
     tl.steps.forEach((s, k) => {
-      if (!s.slow?.length) return;
-      for (let i = 1; i < 20; i++) expect(draw(k, s.slow[0].from + ((s.slow[0].to - s.slow[0].from) * i) / 20)).not.toMatch(/-tide\d/);
+      if (!s.slow?.length || s.arrows.some((ar) => ar.src?.kind !== 'bond')) return;
+      for (let i = 1; i < 20; i++) expect(draw(k, s.slow[0].from + ((s.slow[0].to - s.slow[0].from) * i) / 20)).not.toMatch(/-lean\d/);
     });
   });
 });
@@ -214,7 +261,7 @@ describe('a pouch that is pushed', () => {
       }
     }
     expect(seen).toBeGreaterThan(15);
-  });
+  }, 60000);
 });
 
 /** Scripts an AI could write, unlike any scene of the app. */

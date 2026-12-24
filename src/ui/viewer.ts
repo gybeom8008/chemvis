@@ -32,7 +32,7 @@ export interface Settings {
  * law behind it. 'lines' is the old way (bonds as lines, curved arrows), kept for `?style=lines`.
  */
 export function compileOptions(style: Settings['style']): CompileOptions {
-  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true, intact: true, solo: true, flow: true };
+  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true, intact: true, solo: true, flow: true, whole: true };
 }
 
 /** What the forward button does on the last step. */

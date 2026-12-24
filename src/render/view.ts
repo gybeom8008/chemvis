@@ -32,7 +32,7 @@ import { hashString } from '../util/rng';
 import { pressOf, turnAt, WHEEL } from '../engine/enzyme';
 import { channel, electronPair, leftBehind, pairOnWay, pumpBody, relayBody, synthase } from './enzyme';
 import { flapOpen, relayBox } from '../engine/relay';
-import { awakeIn, blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, gripsOf, stableDomains, stableFreeAngle, turnOf, type ChargeLaw, type Tide } from './pairs';
+import { awakeIn, blendDomains, bystanders, chargeOn, leanOn, drawPairs, drawSolids, gripsOf, stableDomains, stableFreeAngle, turnOf, type ChargeLaw, type Lean, type Tide } from './pairs';
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const f1 = (n: number) => n.toFixed(1);
@@ -361,7 +361,7 @@ export class StageView {
     this.gripping = opt.grip !== false;
     const cam = this.updateCamera(k, t);
     const out: string[] = [];
-    const onTop: string[] = [];
+    const onTop: string[] = [], onPairs: string[] = [];
     // On a small screen the whole scene shrinks with the stage, and an electron would end up
     // a pixel or two across. Moving electrons keep a size you can see instead.
     const ew = this.svg.clientWidth;
@@ -378,7 +378,9 @@ export class StageView {
     const stage = step?.stages ? step.stages.reduce((now, s) => (s.from <= t ? s : now)).world : null;
     // (Its latest change comes up over a fifth of a second: `born` is how far, `last` what stood before it.)
     const latest = stage ? step!.stages!.findIndex((s) => s.world === stage) : 0, last = latest > 0 && t < 1 ? step!.stages![latest - 1].world : null;
-    const born = last ? smooth(clamp(((t - step!.stages![latest].from) * step!.duration) / 0.24, 0, 1)) : 1;
+    // (whole: an O that gets a pair changes its colour as long as that takes to come to rest on it.)
+    const dock = tl.whole ? step?.carriers?.find((c) => c.on && c.there !== undefined && t >= c.there && t < c.to) : undefined;
+    const born = last ? smooth(clamp(((t - step!.stages![latest].from) * step!.duration) / (dock && Math.abs(dock.there! - step!.stages![latest].from) < 1e-6 ? (dock.to - dock.there!) * step!.duration : 0.24), 0, 1)) : 1;
     const evented = !!step && (step.events.length > 0 || !!stage);
     const pre = !!step && !evented && t < w0;
     const during = !!step && !evented && t >= w0 && t < w1;
@@ -554,7 +556,10 @@ export class StageView {
         const [i, o] = [((t - c.from) * step!.duration) / 0.3, ((c.to - t) * step!.duration) / 0.3];
         if (c.go) {
           const near = ((c.there! - t) * step!.duration) / 0.16;
-          onTop.push(pairOnWay(`way${step!.carriers!.indexOf(c)}`, trackAt(c.keys, t), c.go[Math.max(0, c.keys.reduce((n, q, i) => (q.t <= t ? i : n), 0))], smooth(clamp(i, 0, 1)), smooth(clamp(1 - near, 0, 1)), smooth(clamp((t - c.there!) / Math.max(1e-6, c.to - c.there!), 0, 1))));
+          const way = pairOnWay(`way${step!.carriers!.indexOf(c)}`, trackAt(c.keys, t), c.go[Math.max(0, c.keys.reduce((n, q, i) => (q.t <= t ? i : n), 0))], smooth(clamp(i, 0, 1)), smooth(clamp(1 - near, 0, 1)), smooth(clamp((t - c.there!) / Math.max(1e-6, c.to - c.there!), 0, 1)));
+          // (whole: once it has left behind what it took along, it goes to its O as a pair of that one: its pouch comes out from under the atom.)
+          (tl.whole && t >= Math.min(c.there!, ...(c.takes ?? []).map((x) => x.free)) ? onPairs : onTop).push(way.pouch);
+          onTop.push(way.dots);
           continue;
         }
         out.push(electronPair(trackAt(c.keys, t), smooth(clamp(Math.min(i, o), 0, 1))));
@@ -647,7 +652,7 @@ export class StageView {
     // colour. Where the solvent itself is the subject (evaporation, ice), it keeps its colours.
     const quiet = tl.steps.some((s) => s.arrows.length > 0 || !!s.shifts?.length) ? 'quiet' : 'plain';
     if (this.svg.dataset.crowd !== quiet) this.svg.dataset.crowd = quiet;
-    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, solo: !!tl.solo, flow: !!tl.flow, sucked: !!tl.follow && opt.pull !== 'lines', clock: opt.motion ? opt.clock : 0, ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
+    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, solo: !!tl.solo, flow: !!tl.flow, whole: !!tl.whole, sucked: !!tl.follow && opt.pull !== 'lines', ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
     if (clear && step) {
       // Heat first, then wakes: both lie under the molecules, which stay in sight at the very moment they change.
       if (opt.heat !== false) out.push(heatUnder(step, t, this.uid));
@@ -689,7 +694,8 @@ export class StageView {
           const qa = chargeOn(after, z0, law);
           const qb = chargeOn(step.before, b0, law);
           // An atom whose electrons leave or arrive one at a time: its light steps with them.
-          q = stepped !== undefined ? qa + (stepped - formalCharge(after, z0)) : qb + (qa - qb) * (cause ? (parting.get(a.id) ?? turn) : turn);
+          const held = pairs?.held?.get(a.id) ?? stepped;
+          q = held !== undefined ? qa + (held - formalCharge(after, z0)) : qb + (qa - qb) * (cause ? (parting.get(a.id) ?? turn) : turn);
         } else {
           // With cause and effect the light never runs ahead of the electrons: before they move it
           // is as it was, after they have moved as it will be.
@@ -722,7 +728,7 @@ export class StageView {
         );
       }
     }
-    if (pairs) out.push(...pairs.under);
+    if (pairs) out.push(...pairs.under, ...onPairs);
     else out.push(...this.drawBonds(step, t, win, bonds, pos, atoms, isCrowd, opacity));
     // Moving electrons: marked where they are before the change, then carried as the tip of the
     // bond they leave or make. The pieces of bond they drag go under the atoms, the electrons over.
@@ -730,16 +736,19 @@ export class StageView {
     out.push(...moving.under);
 
     // Atoms.
-    let tides = 0;
+    let [tides, leans] = [0, 0];
     for (const a of atoms) {
       const p = pos.get(a.id)!;
       const e = element(a.el);
       const crowd = isCrowd(a);
       if (clear) {
         // Water that is held round an ion, or that is what the scene is about, shows which end of it is + and which −: that is what turns it.
-        const q = this.lit.get(a.id) ?? (a.crowd && (!crowd || quiet === 'plain') ? leanOn(topo.atoms.has(a.id) ? topo : after, a) : 0);
+        const q = this.lit.get(a.id) ?? (tl.whole ? pairs?.now?.get(a.id) : undefined) ?? (a.crowd && (!crowd || quiet === 'plain') ? leanOn(topo.atoms.has(a.id) ? topo : after, a) : 0);
         const tide = pairs?.tide?.get(a.id);
-        out.push(...clearAtom(a, p, crowd, opacity(a.id), quiet === 'plain', q, tide && { ...tide, id: `${this.uid}-tide${tides++}` }));
+        // (whole: the − of a pair that has come through the membrane seeps into its O from where it lies.)
+        const dw = dock?.on === a.id ? Math.min(1, 8 * born * (1 - born)) : 0, by = dw > 0.02 ? trackAt(dock!.keys, t) : p;
+        const lean = dw > 0.02 ? { ang: Math.atan2(by.y - p.y, by.x - p.x), by: dw, mouths: [{ ang: Math.atan2(by.y - p.y, by.x - p.x), half: Math.asin(6.5 / e.r), open: smooth(clamp(6 * born * (1 - born), 0, 1)) }] } : pairs?.lean?.get(a.id);
+        out.push(...clearAtom(a, p, crowd, opacity(a.id), quiet === 'plain', q, tide && { ...tide, id: `${this.uid}-tide${tides++}` }, lean && { ...lean, id: `${this.uid}-lean${leans++}` }));
         continue;
       }
       const op = opacity(a.id) * (crowd ? 0.55 : 1);
@@ -833,15 +842,24 @@ export class StageView {
         const calm = !!tl.solo && !!step.instant, turned = (...ions: IonLabel[]) => (calm ? told(ions.flatMap((x) => x.ids)) : prog);
         const A = new Map(ionLabels(step.before).map((x) => [x.key, x]));
         const Z = new Map(ionLabels(after).map((x) => [x.key, x]));
+        /** The number of an atom whose electrons leave or arrive one at a time (whole: the old one goes and the new one comes with the electron, one after the other). */
+        const steps = (ion: IonLabel): [number, number][] | undefined => {
+          const [now, held] = ion.ids.length === 1 ? [pairs?.charges?.get(ion.ids[0]), pairs?.held?.get(ion.ids[0])] : [];
+          if (held === undefined) return now === undefined ? undefined : [[now, 1]];
+          const low = Math.floor(held + 1e-6), part = clamp(held - low, 0, 1);
+          return [[low, 1 - smooth(clamp(part / 0.5, 0, 1))], [low + 1, smooth(clamp((part - 0.5) / 0.5, 0, 1))]];
+        };
         for (const [key, a] of A) {
           // An atom whose electrons leave or arrive one at a time: its number steps with them.
-          const stepped = a.ids.length === 1 ? pairs?.charges?.get(a.ids[0]) : undefined;
+          const stepped = steps(a);
           const z = Z.get(key);
-          if (stepped !== undefined) {
+          if (stepped) {
             // (An atom that becomes an ion has its sign where the ion will have it.)
-            if (clear && z && a.q === 0) label(after, z, stepped, 1);
-            else if (clear && z && z.q !== 0) label(after, z, stepped, 1, { W: step.before, ion: a, u: prog });
-            else label(step.before, a, stepped, 1);
+            for (const [q, op] of stepped) {
+              if (clear && z && a.q === 0) label(after, z, q, op);
+              else if (clear && z && z.q !== 0) label(after, z, q, op, { W: step.before, ion: a, u: prog });
+              else label(step.before, a, q, op);
+            }
             Z.delete(key);
           } else if (z && z.q === a.q) {
             // The same ion with the same charge: its sign stays. If what is around it changes so
@@ -859,8 +877,8 @@ export class StageView {
         }
         // A new ion's sign comes up once its atoms have settled (below), not while they are still moving.
         for (const z of Z.values()) {
-          const stepped = z.ids.length === 1 ? pairs?.charges?.get(z.ids[0]) : undefined;
-          if (stepped !== undefined) label(after, z, stepped, 1);
+          const stepped = steps(z);
+          if (stepped) for (const [q, op] of stepped) label(after, z, q, op);
           else if (cause) label(after, z, z.q, calm ? turned(z) : fit(z) ?? 0);
         }
       } else if (post && step) {
@@ -2518,20 +2536,88 @@ function shadeOf(el: string): string {
   return '#ebecee';
 }
 
+/** How strong the colour of a charge is: 0 none, 1 as strong as that of an atom by itself gets (+: red, −: blue). */
+const depthOf = (q: number): number => Math.sign(q) * (1 - Math.exp(-Math.max(0, Math.abs(q) - 0.03) / 0.38));
+
+/**
+ * (CompileOptions.whole) The colour across an atom whose electrons are off to one side (pairs.ts, `Lean`). It goes in rounds about
+ * the place of the pair that has them there, CENTRE radii from the middle of the atom: bluer near it, redder away from it. FALL is
+ * how much of them is at each of its stops, from the side of the pair to the far side; SHARE how much of the atom lies about each.
+ */
+const CENTRE = 1.4, STOPS = 9, POLE = 1.3, DEEPEST = 1.25;
+const FALL: number[] = Array.from({ length: STOPS }, (_, i) => Math.exp(-Math.pow(i / (STOPS - 1) / 0.45, 2)));
+const SHARE: number[] = (() => {
+  const w = FALL.map(() => 0), n = 60;
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const [x, y] = [(2 * (i + 0.5)) / n - 1, (2 * (j + 0.5)) / n - 1];
+    if (x * x + y * y > 1) continue;
+    const s = clamp((Math.hypot(CENTRE - x, y) - (CENTRE - 1)) / 2, 0, 1) * (STOPS - 1), k = Math.min(STOPS - 2, Math.floor(s));
+    w[k] += 1 - (s - k);
+    w[k + 1] += s - k;
+  }
+  const all = w.reduce((x, y) => x + y, 0);
+  return w.map((x) => x / all);
+})();
+/** The depth of the colour at each stop: taken over the whole atom it is that of its charge, however far its electrons lean. */
+export function leaning(depth: number, by: number): number[] {
+  const at = (off: number) => FALL.map((x) => clamp(depth + off - POLE * by * x, -DEEPEST, DEEPEST));
+  let [lo, hi] = [0, POLE * by];
+  for (let i = 0; i < 16; i++) at((lo + hi) / 2).reduce((sum, x, k) => sum + x * SHARE[k], 0) < depth ? (lo = (lo + hi) / 2) : (hi = (lo + hi) / 2);
+  return at((lo + hi) / 2);
+}
+
+/** How far the colour of an atom goes on into a pouch through its opened edge. */
+const SPILL = 11;
+/** The gradient of an atom at `p` whose electrons lean (Lean) toward `ang` by `by`: `shade` is its colour at a depth. */
+export function leaningFill(id: string, p: Vec, r: number, ang: number, by: number, depth: number, shade: (depth: number) => string): string {
+  const c = add(p, scale(fromAngle(ang), CENTRE * r)), far = (CENTRE + 1) * r;
+  const stops = leaning(depth, by).map((x, i) => `<stop offset="${((CENTRE - 1 + (2 * i) / (STOPS - 1)) / (CENTRE + 1)).toFixed(3)}" style="stop-color:${shade(x)}"/>`);
+  return `<defs><radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${f1(c.x)}" cy="${f1(c.y)}" r="${f1(far)}">${stops.join('')}</radialGradient></defs>`;
+}
+
 /** An atom ('clear'): its shade, tinted as far as it is short of electrons (or has more of them). */
-function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean, q: number, tide?: Tide & { id: string }): string[] {
-  const colour = (x: number): string => {
-    const tint = (100 * (crowd ? 0.45 : 0.7)) * (1 - Math.exp(-Math.max(0, Math.abs(x) - 0.03) / 0.38));
-    return tint > 1 ? `color-mix(in srgb, var(--q-${x > 0 ? 'pos' : 'neg'}) ${tint.toFixed(0)}%, ${shadeOf(a.el)})` : shadeOf(a.el);
+function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean, q: number, tide?: Tide & { id: string }, lean?: Lean & { id: string }): string[] {
+  const shade = (depth: number): string => {
+    const tint = 100 * (crowd ? 0.45 : 0.7) * Math.abs(depth);
+    return tint > 1 ? `color-mix(in srgb, var(--q-${depth > 0 ? 'pos' : 'neg'}) ${tint.toFixed(0)}%, ${shadeOf(a.el)})` : shadeOf(a.el);
   };
+  const colour = (x: number): string => shade(depthOf(x));
   const e = element(a.el);
   // (CompileOptions.flow: while electrons go through it, it has its charge where they are: the front of it is seen to pass.)
-  let grad = '';
+  let [grad, mouths, spill] = ['', '', ''];
   let fill = colour(q);
   if (tide) {
     const way = scale(fromAngle(tide.ang), e.r), [from, to] = [sub(p, way), add(p, way)];
     grad = `<defs><linearGradient id="${tide.id}" gradientUnits="userSpaceOnUse" x1="${f1(from.x)}" y1="${f1(from.y)}" x2="${f1(to.x)}" y2="${f1(to.y)}">${tide.q.map((x, i) => `<stop offset="${(i / (tide.q.length - 1)).toFixed(3)}" style="stop-color:${colour(x)}"/>`).join('')}</linearGradient></defs>`;
     fill = `url(#${tide.id})`;
+  } else if (lean) {
+    grad = leaningFill(lean.id, p, e.r, lean.ang, lean.by, depthOf(q), shade);
+    fill = `url(#${lean.id})`;
+    // Its edge gives way where its own electrons go out into their pouch or come in from it: the two are one body for that while.
+    const arc = (from: number, to: number, r: number, o: number, cls: string) => {
+      const [x, y] = [from, to].map((g) => add(p, fromAngle(g, r)));
+      return `<path class="${cls}" d="M${x.x.toFixed(2)} ${x.y.toFixed(2)}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${y.x.toFixed(2)} ${y.y.toFixed(2)}" style="stroke:${fill}" opacity="${(o * op).toFixed(2)}"/>`;
+    };
+    const depths = leaning(depthOf(q), lean.by);
+    for (const [k, m] of lean.mouths.entries()) {
+      // (Its colour goes on into the pouch and thins out there; the ends of its outline thin out as well.)
+      const wide = Math.sin(m.half) * e.r - 0.9, far = e.r + SPILL;
+      const edge = Math.hypot(Math.cos(m.ang - lean.ang) - CENTRE, Math.sin(m.ang - lean.ang));
+      const c = shade(depths[Math.round(clamp((edge - (CENTRE - 1)) / 2, 0, 1) * (STOPS - 1))]);
+      const at = (r: number, s: number) => {
+        const q = add(p, fromAngle(m.ang + s * Math.asin(clamp(wide / r, 0, 1)), r));
+        return `${q.x.toFixed(2)} ${q.y.toFixed(2)}`;
+      };
+      const [near, id] = [e.r - 2, `${lean.id}-m${k}`];
+      spill += `<defs><radialGradient id="${id}" gradientUnits="userSpaceOnUse" cx="${p.x.toFixed(2)}" cy="${p.y.toFixed(2)}" r="${far}">${[0, 0.25, 0.5, 0.75, 1].map((x) => `<stop offset="${((e.r + x * SPILL) / far).toFixed(3)}" style="stop-color:${c}" stop-opacity="${((1 - x) ** 1.5).toFixed(2)}"/>`).join('')}</radialGradient></defs>`
+        + `<path class="spill" d="M${at(near, -1)}L${at(far, -1)}A${far} ${far} 0 0 1 ${at(far, 1)}L${at(near, 1)}Z" fill="url(#${id})" opacity="${(m.open * op).toFixed(2)}"/>`;
+      const soft = Math.min(0.07, m.half / 4);
+      mouths += arc(m.ang - m.half + 2 * soft, m.ang + m.half - 2 * soft, e.r, m.open, 'mouth');
+      for (const s of [-1, 1]) for (const [k, o] of [[0, 0.33], [1, 0.72]] as const) {
+        const [g0, g1] = [m.ang + s * (m.half - k * soft), m.ang + s * (m.half - (k + 1) * soft)];
+        mouths += arc(Math.min(g0, g1), Math.max(g0, g1), e.r, m.open * o, 'mouth');
+      }
+    }
   }
   const at = `cx="${f1(p.x)}" cy="${f1(p.y)}" r="${e.r}"`;
   const size = writtenSize(a.el, e.r);
@@ -2543,7 +2629,7 @@ function clearAtom(a: Atom, p: Vec, crowd: boolean, op: number, subject: boolean
       : [`<circle class="atom crowd" ${at} opacity="${o.toFixed(2)}"/>`];
   }
   return [
-    `${grad}<circle class="atom${METALS.has(a.el) ? ' metal' : ''}${a.lattice ? ' lat' : ''}" data-id="${a.id}" ${at} style="fill:${fill}" opacity="${op.toFixed(2)}"/>`,
+    `${grad}${spill}<circle class="atom${METALS.has(a.el) ? ' metal' : ''}${a.lattice ? ' lat' : ''}" data-id="${a.id}" ${at} style="fill:${fill}" opacity="${op.toFixed(2)}"/>${mouths}`,
     sym(op),
   ];
 }

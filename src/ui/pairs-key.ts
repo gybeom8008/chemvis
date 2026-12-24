@@ -6,6 +6,7 @@
  */
 import { leftBehind } from '../render/enzyme';
 import { pressedPouch, pulledPouch } from '../render/pouch';
+import { leaningFill } from '../render/view';
 
 export type Palette = 'red-positive' | 'red-negative';
 
@@ -46,14 +47,17 @@ const DOUBLE = (p: Palette) => mark(p, 66, () => strand(16, 50, 12.6) + strand(1
 const HOT = (p: Palette) => mark(p, 50, () => pair(20, 35, 20, 13, true, 34) + atom(16, 20, 12, 'O', 0));
 const FORCE = (p: Palette) =>
   mark(p, 66, (id) => {
-    const s = pulledPouch({ foot: { x: 20, y: 20 }, ang: 0, long: 6.5, wide: 13, up: 6 }, { f: 1, lines: 5, to: { x: 56, y: 20 }, rim: 8.5, clock: 0.2, id, cls: '', tint: 1, op: 1 });
+    const s = pulledPouch({ foot: { x: 20, y: 20 }, ang: 0, long: 6.5, wide: 13, up: 6 }, { f: 1, lines: 5, to: { x: 56, y: 20 }, rim: 8.5, id, cls: '', tint: 1, op: 1 });
     return s.edge + s.fill + s.lines + [-3.3, 3.3].map((o) => `<circle class="pe hot" cx="${f(26 + s.up.x)}" cy="${f(20 + o)}" r="2.5"/>`).join('') + atom(12, 20, 10.5, 'O', -45) + atom(56, 20, 8.5, 'H', 45);
   });
-/** Electrons that have come into the H press on the pair that holds it to the O. */
+/** An atom whose electrons lean to one side: on the left it is −, on the right +. */
+const leaningAtom = (id: string, x: number, y: number, r: number, el: string): string =>
+  leaningFill(id, { x, y }, r, Math.PI, 0.9, 0.15, (d) => `color-mix(in srgb, var(--q-${d > 0 ? 'pos' : 'neg'}) ${f(70 * Math.abs(d))}%, ${SHADE[el]})`) + atom(x, y, r, el).replace(/fill:[^"]*/, `fill:url(#${id})`);
+/** A pair that comes to the H from the right presses on the pair that holds it to the O. */
 const PUSH = (p: Palette) =>
-  mark(p, 66, (id) => {
+  mark(p, 80, (id) => {
     const s = pressedPouch({ foot: { x: 20, y: 20 }, ang: 0, long: 14, wide: 14, up: 0 }, { f: 1, at: { x: 45, y: 20 }, rim: 8.5, id, cls: ' hot', tint: 1, op: 1 });
-    return s.edge + s.fill + [-3.3, 3.3].map((o) => `<circle class="pe hot" cx="27" cy="${f(20 + o)}" r="2.5"/>`).join('') + atom(12, 20, 10.5, 'O') + atom(45, 20, 8.5, 'H', -62);
+    return pair(46, 70, 20, 13, true, 63) + s.edge + s.fill + [-3.3, 3.3].map((o) => `<circle class="pe hot" cx="27" cy="${f(20 + o)}" r="2.5"/>`).join('') + atom(12, 20, 10.5, 'O', -20) + leaningAtom(`${id}a`, 45, 20, 8.5, 'H');
   });
 /** Heat at the moment of a reaction: a white flash and a wave going out (given off), a pale blue one closing in (taken in). */
 const HEAT = (out: boolean, p: Palette) => {
@@ -82,7 +86,7 @@ export function pairsKeyRows(palette: Palette, heat = true, membrane?: { left: b
     [DOUBLE(palette), '이중 결합(전자쌍 두 개)'],
     [HOT(palette), '지금 옮겨 가는 전자쌍'],
     [FORCE(palette), '전자쌍이 +인 원자에 끌리는 모습. 전하가 클수록 안쪽 선이 많고, 가까울수록 길어져요'],
-    [PUSH(palette), '원자에 새로 들어온 전자가 원래 있던 전자쌍을 밀어내는 모습. 밀린 전자쌍은 결합에서 떨어져 나가요'],
+    [PUSH(palette), '새로 다가온 전자쌍이 원래 있던 전자쌍을 밀어내는 모습. 밀린 전자쌍은 납작하게 눌리다가 결합에서 떨어져 나가요'],
   ];
   if (membrane?.left) rows.push([LEFT(palette), '이온이 막을 지나가면 떠난 쪽에 남는 반대 전하. 막 너머의 이온과 서로 끌어당겨요']);
   if (membrane?.wheel) rows.push([WHEEL(palette), 'ATP 합성 효소의 바퀴와 축(돌아가는 부분)']);
@@ -91,6 +95,6 @@ export function pairsKeyRows(palette: Palette, heat = true, membrane?: { left: b
 }
 
 /** The note under the rows. */
-export const PAIRS_LAW = '색과 빛은 전자를 센 결과예요. 전자가 들어온 쪽부터 −가 되고, 떠나면 다시 옅어지거나 +가 돼요. −인 전자는 +에 끌리고, 전자끼리는 서로 밀어내요. 반응하는 순간은 아주 짧아서 느리게, 전자쌍 하나씩 차례로 보여 줘요. 그동안 나머지는 흐려져요. 번쩍임과 물결은 열이 클수록 뚜렷해요.';
+export const PAIRS_LAW = '색과 빛은 전자를 센 결과예요. −인 전자는 +에 끌리고, 전자끼리는 서로 밀어내요. 전자가 나가는 원자의 −는 그쪽으로 쏠려 함께 빠져나가고, 전자를 얻는 원자에는 전자가 온 쪽부터 −가 스며들어요. 새 전자쌍이 다가온 원자에서는 −가 반대쪽으로 몰려요. 반응하는 순간은 아주 짧아서 느리게, 전자쌍 하나씩 차례로 보여 줘요. 그동안 나머지는 흐려져요. 번쩍임과 물결은 열이 클수록 뚜렷해요.';
 /** The same where the heat is not shown. */
-export const PAIRS_LAW_COLD = '색과 빛은 전자를 센 결과예요. 전자가 들어온 쪽부터 −가 되고, 떠나면 다시 옅어지거나 +가 돼요. −인 전자는 +에 끌리고, 전자끼리는 서로 밀어내요. 반응하는 순간은 아주 짧아서 느리게, 전자쌍 하나씩 차례로 보여 줘요. 그동안 나머지는 흐려져요.';
+export const PAIRS_LAW_COLD = '색과 빛은 전자를 센 결과예요. −인 전자는 +에 끌리고, 전자끼리는 서로 밀어내요. 전자가 나가는 원자의 −는 그쪽으로 쏠려 함께 빠져나가고, 전자를 얻는 원자에는 전자가 온 쪽부터 −가 스며들어요. 새 전자쌍이 다가온 원자에서는 −가 반대쪽으로 몰려요. 반응하는 순간은 아주 짧아서 느리게, 전자쌍 하나씩 차례로 보여 줘요. 그동안 나머지는 흐려져요.';

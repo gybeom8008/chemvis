@@ -55,6 +55,8 @@ export class Stage {
   solo = true;
   /** Charge goes through the atoms with the electrons, and pushes off what is in its way (CompileOptions.flow). Off: as it was before that. */
   flow = true;
+  /** Pulling, letting go and colour are one thing (CompileOptions.whole). Off: as it was before that. */
+  whole = true;
   /** How a pull is told: by the sucked pouch of the electrons, or by lines from the one to the other (DrawOptions.pull). */
   pull: 'pouch' | 'lines' = 'pouch';
   /** How far (s) the time of the scene has fallen behind the clock on the wall. */
@@ -97,6 +99,7 @@ export class Stage {
       intact: pairs && this.look === 'clear' && this.intact,
       solo: pairs && this.look === 'clear' && this.solo,
       flow: pairs && this.look === 'clear' && this.flow,
+      whole: pairs && this.look === 'clear' && this.whole,
     });
     if (res.timeline) {
       this.src = src;

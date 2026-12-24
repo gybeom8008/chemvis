@@ -104,13 +104,16 @@ export const leftBehind = (p: { x: number; y: number }, op: number, plus = false
  * them. `dock`: how near it is to its place; `rest`: how far it is a pair like any other again. (The electrons are written
  * where they are in the picture, with the name of their pair, so that it can be measured how they go: tools/pairs.cjs.)
  */
-export const pairOnWay = (name: string, p: { x: number; y: number }, go: number, op: number, dock: number, rest: number): string => {
-  if (op < 0.02 || rest > 0.98) return '';
+export const pairOnWay = (name: string, p: { x: number; y: number }, go: number, op: number, dock: number, rest: number): { pouch: string; dots: string } => {
+  if (op < 0.02 || rest > 0.98) return { pouch: '', dots: '' };
   const [a, b, big] = [-3.2 * (1 - dock), 3.2 + 4.3 * dock, 1.24 - 0.24 * rest];
   const d = `M${f(a)} 0H${f(b)}`;
   const seen = `opacity="${(op * (1 - rest)).toFixed(2)}"`;
   const dot = (side: 1 | -1) => `<circle class="pe hot" data-p="${name}" cx="${f(p.x - Math.sin(go) * 3.3 * big * side)}" cy="${f(p.y + Math.cos(go) * 3.3 * big * side)}" r="${f(2.5 * big)}" ${seen}/>`;
-  return `<g class="carrier" transform="translate(${f(p.x)} ${f(p.y)}) rotate(${f((go * 180) / Math.PI)})" ${seen}><path class="pedge hot" d="${d}" stroke-width="16.4"/><path class="pouch hot" d="${d}" stroke-width="13.8"/></g>${dot(-1)}${dot(1)}`;
+  return {
+    pouch: `<g class="carrier" transform="translate(${f(p.x)} ${f(p.y)}) rotate(${f((go * 180) / Math.PI)})" ${seen}><path class="pedge hot" d="${d}" stroke-width="16.4"/><path class="pouch hot" d="${d}" stroke-width="13.8"/></g>`,
+    dots: dot(-1) + dot(1),
+  };
 };
 
 /** Two electrons on their way through a pump. */

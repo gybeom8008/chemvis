@@ -47,16 +47,21 @@ export function bubbleRise(u: number, lifted = false): number {
  * in a few frames, like everything else that changes hands.
  */
 export const HOP_WAIT = 0.86;
-export function hopFlight(x: number, instant = false): number {
+export function hopFlight(x: number, instant = false, whole = false): number {
   const u = clamp(x, 0, 1);
   if (!instant) return smooth(u);
+  // (CompileOptions.whole: it is torn loose, crosses, and is caught.)
+  if (whole) return smooth(1 - Math.pow(1 - hopTurn(u), 1.4));
   return u <= HOP_WAIT ? 0 : 1 - Math.pow(1 - (u - HOP_WAIT) / (1 - HOP_WAIT), 2.5);
 }
 
+/** How much of its leap an electron has used, evenly in time (`x` as in hopFlight; over 1: that long since, in the same measure). */
+export const hopTurn = (x: number): number => Math.max(0, (x - HOP_WAIT) / (1 - HOP_WAIT));
+
 /** pairs 렌더러가 같은 원자에서 출발하는 홑전자를 차례로 보내는 진행률이다. */
-export function hopProgress(phase: { b0: number; b1: number }, index: number, count: number, t: number, instant = false): number {
+export function hopProgress(phase: { b0: number; b1: number }, index: number, count: number, t: number, instant = false, whole = false): number {
   const fraction = clamp((t - phase.b0) / Math.max(1e-9, phase.b1 - phase.b0), 0, 1);
-  return hopFlight((fraction * count - index) / 0.8, instant);
+  return hopFlight((fraction * count - index) / 0.8, instant, whole);
 }
 
 /**
@@ -263,7 +268,7 @@ export function onTurn(f: number, k: Reach, rank: number, last: number, next = N
  * (or has taken from them); `close`: how close it keeps to its atom; `ring`: the last trembling, as part of the
  * turn; `charge`: how far it has changed hands.
  */
-export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, pair = true, flow = false): { ang: number; long: number; up: number; line: number; room: number; close: number; ring: number; charge: number } {
+export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, pair = true, flow = false, whole = false): { ang: number; long: number; up: number; line: number; room: number; close: number; ring: number; charge: number } {
   const x = clamp((f - k.snap) / (k.hit - k.snap), 0, 1);
   const z = clamp((f - k.hit) / (1 - k.hit), 0, 1);
   const part = (a: number, b: number) => smooth(clamp((x - a) / (b - a), 0, 1));
@@ -274,7 +279,7 @@ export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, p
     const y = clamp((x - GIVES) / (1 - GIVES), 0, 1);
     const flies = (b: number) => 1 - Math.pow(1 - clamp(y / b, 0, 1), 3);
     const turns = (a: number, b: number) => smooth(clamp((y - a) / (b - a), 0, 1));
-    return { up: flies(0.55), long: flies(0.5), ang: turns(0.12, 1), line: turns(0.12, 1), room: turns(0, 0.8), close: 0, ring, charge: turns(0, 0.62) };
+    return { up: flies(0.55), long: flies(0.5), ang: turns(0.12, 1), line: turns(0.12, 1), room: turns(0, 0.8), close: 0, ring, charge: turns(0, whole ? 0.92 : 0.62) };
   }
   if (how === 'leave') return { up: part(0, 0.55), long: part(0.12, 0.66), ang: part(0.2, 1), line: part(0.2, 1), room: part(0.16, 0.8), close: 0, ring, charge };
   const r = clamp((f - k.start) / (k.snap - k.start), 0, 1);
@@ -287,7 +292,9 @@ export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, p
 /** CompileOptions.flow: the part of its turn for which a shared pair that is pushed out still holds. */
 export const GIVES = 0.28;
 /** CompileOptions.flow: the part of the turn of the pair that lets it go in which an atom gets across to what has taken it. */
-const ACROSS = 0.36;
+export const ACROSS = 0.36;
+/** CompileOptions.whole: how much room (px) a pair of its own needs between an atom and one it is not bonded to, from disc to disc: the pouch, and as much again as it is wide. */
+export const PAIR_ROOM = 20;
 
 /** CompileOptions.flow: the moment of the event's window at which the pair with place `rank` in the row has gone the part `x` of its way. */
 export function momentOf(x: number, k: Reach, rank: number, last: number, next = NEXT_AT): number {
@@ -308,6 +315,8 @@ export const landsAt = (k: Reach, rank: number, last: number, next = NEXT_AT): n
 
 /** How long (s) the crossing of one pair is shown to take, and how much a leap of a single electron. */
 export const SEEN = 0.42;
+/** The same for a leap of one electron, so that it can be followed with the colour that goes with it (CompileOptions.whole). */
+export const SEEN_LEAP = 0.62;
 /** CompileOptions.intact: long enough to see a pair let go, turn and come to rest. */
 export const SEEN_WHOLE = 0.62;
 /** CompileOptions.solo: there is nothing else to look at, and time to look at it. */
@@ -455,7 +464,7 @@ export interface StepAnim {
    * `go` (relay.ts): which way it is going at each key, and when it is at its place on an atom; what it takes along,
    * from when to when, and when that is torn off.
    */
-  carriers?: { from: number; to: number; keys: Keyframe[]; go?: number[]; there?: number; takes?: { id: string; from: number; free: number; to: number }[] }[];
+  carriers?: { from: number; to: number; keys: Keyframe[]; go?: number[]; there?: number; on?: string; takes?: { id: string; from: number; free: number; to: number }[] }[];
   /** What stands when, in a step in which electrons and bonds change one after another (relay.ts, H+ that join an O): each world from `from` on. */
   stages?: { from: number; world: World }[];
   /** CompileOptions.solo. The membrane proteins that have a part in this step. */
@@ -516,4 +525,6 @@ export interface Timeline {
   solo?: boolean;
   /** Compiled with CompileOptions.flow: charge goes through the atoms with the electrons, and pushes off what is in its way. */
   flow?: boolean;
+  /** Compiled with CompileOptions.whole: a pair that has been let go keeps clear of the atom it was shared with. */
+  whole?: boolean;
 }

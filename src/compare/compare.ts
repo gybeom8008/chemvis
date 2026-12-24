@@ -20,7 +20,7 @@ mol a = HCl at 640,310
 
 step "염화수소(HCl)의 H는 조금 +를 띠어요. 물 분자의 비공유 전자쌍(−)이 이 H에 끌려서, 두 분자가 서로 다가가요"
   approach w.O a.H
-step "물 분자의 O에 있던 전자쌍이 HCl의 H로 끌려가 새 O–H 결합이 돼요. H에 전자가 새로 들어오면, H–Cl 결합의 전자쌍은 밀려나 Cl에 남아요"
+step "물 분자의 O에 있던 전자쌍이 HCl의 H로 끌려가 새 O–H 결합이 돼요. 이 전자쌍이 H–Cl 결합의 전자쌍을 밀어내고, 밀려난 전자쌍은 Cl에 남아요"
   transfer a.H to w.O
 step "HCl의 H+가 물 분자로 옮겨 가 하이드로늄 이온(H3O+)과 염화 이온(Cl-)이 생겼어요. 둘레의 물 분자가 전하에 끌려 와 두 이온을 둘러싸요"
   solvate all
@@ -101,6 +101,7 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="unpushed">전자쌍이 저절로 풀리던 방식</option>
           <option value="together">여러 쌍이 거의 함께 움직이던 방식</option>
           <option value="lines-between">둘을 잇는 선이 있던 움직임</option>
           <option value="jumping">전자쌍이 순간에 바뀌던 움직임</option>
@@ -112,7 +113,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>들어온 전자가 옛 전자쌍을 밀어내고, 색도 전자를 따라 흐름</small>
+        <figcaption>검토할 방식 <small>놓인 전자쌍은 곧바로 밀려나고, 색은 전자쌍과 함께 움직임</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -136,23 +137,24 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (a pair draws back by itself, an atom changes its colour all over), or an older way.
+// Left: the state just before the change under review (colour goes across an atom as a front, and what is let go stays where it was until the event is over), or an older way.
 const setLeft = (v: string) => {
-  const which = v === 'together' || v === 'lines-between' || v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
+  const which = v === 'unpushed' || v === 'together' || v === 'lines-between' || v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
   // (Each older way is without what came after it.)
-  const age = ['prev', 'together', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
-  oldStage.look = age <= 5 ? 'clear' : 'color';
-  oldStage.weight = oldStage.grip = age <= 4;
-  oldStage.follow = age <= 3;
-  oldStage.intact = age <= 2;
-  oldStage.pull = age <= 1 ? 'pouch' : 'lines';
-  oldStage.solo = age <= 0;
-  oldStage.flow = false;
+  const age = ['prev', 'unpushed', 'together', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
+  oldStage.look = age <= 6 ? 'clear' : 'color';
+  oldStage.weight = oldStage.grip = age <= 5;
+  oldStage.follow = age <= 4;
+  oldStage.intact = age <= 3;
+  oldStage.pull = age <= 2 ? 'pouch' : 'lines';
+  oldStage.solo = age <= 1;
+  oldStage.flow = age <= 0;
+  oldStage.whole = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. Electrons that come push off those that are there, and charge goes through the atoms with them (docs/plan/depiction.md 2.18).
+// Right: under review. Pulling, letting go and colour are one thing (docs/plan/depiction.md 2.19).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

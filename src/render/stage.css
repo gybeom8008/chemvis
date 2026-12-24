@@ -707,6 +707,11 @@ svg[data-skin='clear'] .atom:not(.crowd) {
   stroke: #2b3140;
   stroke-width: 1.5;
 }
+/* Where electrons go out of an atom into their pouch, or come in from it, its edge is open (pairs.ts, Lean). */
+svg[data-skin='clear'] .mouth {
+  fill: none;
+  stroke-width: 2.1;
+}
 svg[data-skin='clear'] .atom.metal.lat:not(.crowd) {
   stroke: #9098a8;
   stroke-width: 1;

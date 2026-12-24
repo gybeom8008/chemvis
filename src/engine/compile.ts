@@ -38,7 +38,7 @@ import { flung, jostled, reader, shunned, wagged, weightOf, yielded, type Disc, 
 import { GROOVES, IN, NOTCH, NOTCH_SECS, OUT, STROKE, WHEEL, pressOf, seenAt, shut, turnAt } from './enzyme';
 import { SEAT, along, behind, homing, inRelay, legOf, onWay, seatAt, tripsOf, wayOf, wireOf, type Relay, type Trip, relayBox } from './relay';
 import type { ArrowAnim, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
-import { GIVES, HOP_WAIT, NEXT_AT, NEXT_SOLO, SEEN, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, freedAt, hopProgress, inTurn, landsAt, momentOf, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
+import { ACROSS, GIVES, HOP_WAIT, PAIR_ROOM, NEXT_AT, NEXT_SOLO, SEEN, SEEN_LEAP, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, freedAt, hopProgress, inTurn, landsAt, momentOf, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
   type LeftBehind,
   sameFormula,
@@ -340,6 +340,12 @@ export interface CompileOptions {
    *    side of the old pair, presses on that, and goes out with it (pairs.ts, `flows`).
    */
   flow?: boolean;
+  /**
+   * With `flow`: pulling, letting go and colour are one thing (docs/plan/depiction.md 2.19).
+   *  - What is let go does not stay where it was bonded until the rest of the reaction is over: the pair that is now its
+   *    own pushes it off at once, as far as that pair needs room. Until it is clear the pair stays pressed (pairs.ts).
+   */
+  whole?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -395,6 +401,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.intact = ctx.follow && !!opts.intact;
   ctx.solo = ctx.intact && !!opts.solo;
   ctx.flow = ctx.solo && !!opts.flow;
+  ctx.whole = ctx.flow && !!opts.whole;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -460,7 +467,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
 
   if (ctx.errors.length) return { timeline: null, errors: ctx.errors, warnings: ctx.warnings };
   return {
-    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(ctx.flow ? { flow: true } : {}) },
+    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(ctx.flow ? { flow: true } : {}), ...(ctx.whole ? { whole: true } : {}) },
     errors: [],
     warnings: ctx.warnings,
   };
@@ -615,6 +622,8 @@ class Ctx {
   solo = false;
   /** See CompileOptions.flow. */
   flow = false;
+  /** See CompileOptions.whole. */
+  whole = false;
   /** The whole script: what a protein is for is known only from what is done with it later. */
   script: { header: Cmd[]; steps: StepAst[] } = { header: [], steps: [] };
   /** What changes in the middle of this step, and how it was before (StepAnim.stages). */
@@ -4672,14 +4681,14 @@ class Ctx {
           let lo = phase.b0, hi = phase.b1;
           for (let i = 0; i < 50; i++) {
             const mid = (lo + hi) / 2;
-            if (hopProgress(phase, 0, count, mid, this.instant) <= 0.02) lo = mid;
+            if (hopProgress(phase, 0, count, mid, this.instant, this.whole) <= 0.02) lo = mid;
             else hi = mid;
           }
           const still = this.weight ? 0.8 : 0.90;
           const off = this.weight ? flung(dist(start, goal), (still - phase.b1) * this.secs) : this.clack ? pushed : gentle;
           const samples = [...new Set([lo, phase.b0, phase.b1, still, ...Array.from({ length: 401 }, (_, i) => i / 400)])].sort((a, b) => a - b);
           for (const t of samples) {
-            const gone = hops.reduce((sum, _, j) => sum + clamp((hopProgress(phase, j, count, t, this.instant) - 0.02) / 0.98, 0, 1), 0) / count;
+            const gone = hops.reduce((sum, _, j) => sum + clamp((hopProgress(phase, j, count, t, this.instant, this.whole) - 0.02) / 0.98, 0, 1), 0) / count;
             const drift = off(clamp((t - phase.b1) / Math.max(1e-9, still - phase.b1), 0, 1));
             const fraction = (4 / Math.max(4, dist(start, goal))) * gone;
             tr.push({ t, ...lerpV(start, goal, fraction + (1 - fraction) * drift) });
@@ -5960,7 +5969,7 @@ class Ctx {
         keys.push({ t, ...add(place, sub(q, O)) });
         go.push(Math.PI / 2);
       }
-      (this.A.carriers ??= []).push({ from: at(trip.start), to: at(trip.end + 0.5), keys, go, there: at(trip.end), takes });
+      (this.A.carriers ??= []).push({ from: at(trip.start), to: at(trip.end + 0.5), keys, go, there: at(trip.end), on: O.id, takes });
     });
   }
 
@@ -6948,6 +6957,33 @@ class Ctx {
         return far < 1 ? k : { ...k, ...add(c, scale(off, lerp(r0, r1, clamp(dist(p, k) / way, 0, 1)) / far)) };
       }));
     }
+    // (whole: what is let go while the reaction goes on is pushed off then and there, as far as the pair between the two needs room.
+    // What it holds, and what is coming to it, goes by it; it is on its way for good once its last bond has let go.)
+    const recoils = new Map<string, Vec>();
+    const pushedAt = new Map<{ ids: string[] }, number>();
+    if (this.whole && event) for (const d of this.drift) {
+      const cuts = parted.filter((x) => d.ids.includes(x.ids[0]) !== d.ids.includes(x.ids[1])).sort((p, q) => p.f - q.f);
+      const cut = cuts.find((x) => x.ids.every((id) => start.has(id) && !handed.has(id)));
+      if (!cut || Math.max(...parted.filter((x) => x.ids.some((id) => d.ids.includes(id))).map((x) => x.f)) - cut.f < 0.002) continue;
+      const { b0, b1 } = A.phase!;
+      const [own, other] = d.ids.includes(cut.ids[0]) ? cut.ids : [cut.ids[1], cut.ids[0]];
+      const go = b0 + (b1 - b0) * cut.f, across = momentOf(GIVES + ACROSS, this.reachBy, 0, lastInRow, next) - momentOf(GIVES, this.reachBy, 0, lastInRow, next);
+      const spot = (id: string, t: number): Vec => (A.tracks.has(id) ? trackPos(A.tracks.get(id)!, t) : this.w.atoms.get(id)!);
+      const line = sub(spot(own, go), spot(other, go));
+      const room = element(this.w.atoms.get(own)!.el).r + element(this.w.atoms.get(other)!.el).r + PAIR_ROOM;
+      const off = scale(norm(line), clamp(room - Math.hypot(line.x, line.y), 0, 14));
+      if (Math.hypot(off.x, off.y) < 0.5) continue;
+      pushedAt.set(d, go);
+      for (const id of d.ids) {
+        if (!before.atoms.has(id)) continue;
+        recoils.set(id, off);
+        if (handed.has(id)) continue;
+        const was = A.tracks.get(id) ?? [{ t: 0, x: before.atoms.get(id)!.x, y: before.atoms.get(id)!.y }];
+        const ts = [...new Set([...was.map((k) => k.t), ...moments.map((f) => b0 + (b1 - b0) * f), 1])].filter((t) => t > go).sort((p, q) => p - q);
+        const u = (t: number) => 1 - Math.pow(1 - clamp((t - go) / Math.max(1e-9, (b1 - b0) * across), 0, 1), 3);
+        A.tracks.set(id, [...was.filter((k) => k.t < go), { t: go, ...trackPos(was, go) }, ...ts.map((t) => ({ t, ...add(trackPos(was, t), scale(off, u(t))) }))]);
+      }
+    }
     // 상대 원자 경로가 완성된 뒤 전달한다. 앞선 경로가 있어도 빠뜨리지 않는다.
     const jolts: { ids: string[]; at: () => Vec; dir: Vec; hit: number; amp: number; springy: boolean }[] = [];
     const placeAt = (id: string, t: number) => () => (A.tracks.has(id) ? trackPos(A.tracks.get(id)!, t) : this.w.atoms.get(id)!);
@@ -7006,7 +7042,7 @@ class Ctx {
           if (t <= b1) break;
           tr.push({ t, ...add(partnerAt(t), rotate(land, round(t))) });
         }
-        tr.push({ t: 1, x: at.x, y: at.y });
+        tr.push({ t: 1, ...add(at, recoils.get(id) ?? { x: 0, y: 0 }) });
         A.tracks.set(id, tr);
         const was = neighbors(before, id)[0]?.id;
         if (was) (A.handed ??= []).push({ id, from: was, to: partner, t0: b0, t1: b1, ...(this.reach ? { reach: this.reach } : {}) });
@@ -7118,7 +7154,7 @@ class Ctx {
       if (this.weight) {
         // What it was thrown off by: the molecule that has the atom its own were bonded to.
         const left = d.ids.flatMap((id) => (before.atoms.has(id) ? neighbors(before, id) : [])).map((n) => n.id).find((id) => !d.ids.includes(id) && this.w.atoms.has(id));
-        if (left) throwers.push({ ids: component(this.w, left), at: { ...this.w.atoms.get(left)! }, dir: scale(norm(delta), -1), t: goes });
+        if (left) throwers.push({ ids: component(this.w, left), at: { ...this.w.atoms.get(left)! }, dir: scale(norm(delta), -1), t: pushedAt.get(d) ?? goes });
       }
       // (One event: what the reaction lets go is thrown off as it happens, not after everything has settled.)
       const t0 = goes !== undefined ? goes : event ? c0 + 0.015 : Math.max(c1, A.phase?.b1 ?? 0);
@@ -7131,7 +7167,9 @@ class Ctx {
         const sw = swinging.get(id);
         // (Its atoms may still be turning, or going round to make room: it is thrown off all the same, and they go on.)
         const own = event && this.weight && !sw ? A.tracks.get(id)?.map((k) => ({ ...k })) : undefined;
-        const Of = sw ? formedAt.get(sw.oxygen) ?? formed : formed;
+        // (whole: it has been pushed off a little already.)
+        const off = recoils.get(id) ?? { x: 0, y: 0 };
+        const Of = add(sw ? formedAt.get(sw.oxygen) ?? formed : formed, off);
         const n = sw || own ? 240 : 80;
         const when = Array.from({ length: n + 1 }, (_, i) => t0 + (1 - t0) * i / n);
         // (flow: it is thrown off within the instant, which is shown slowly.)
@@ -7140,7 +7178,7 @@ class Ctx {
           when.sort((p, q) => p - q);
         }
         for (const t of when) {
-          tr.push({ t, ...add(sw ? add(Of, rotate(sw.off, sw.angle * swung(t))) : own ? trackPos(own, t) : formed, scale(delta, leave((t - t0) / (1 - t0)))) });
+          tr.push({ t, ...add(sw ? add(Of, rotate(sw.off, sw.angle * swung(t))) : own ? trackPos(own, t) : add(formed, off), scale(sub(delta, off), leave((t - t0) / (1 - t0)))) });
         }
         shift(at, delta);
         A.tracks.set(id, tr);
@@ -7177,7 +7215,7 @@ class Ctx {
         for (const ar of A.arrows) if (ar.kind === 'single' && ar.src && ar.dst && ar.src.kind !== 'bond' && ar.dst.kind === 'atom') per.set(ar.src.a, (per.get(ar.src.a) ?? 0) + 1);
         const turnOf = ((b1 - b0) * 0.8) / Math.max(1, ...per.values());
         const at = A.strikes.filter((s, i, all) => i === 0 || s - all[i - 1] > 1e-6);
-        A.slow = at.map((to) => ({ from: to - turnOf * (1 - HOP_WAIT), to, seconds: SEEN }));
+        A.slow = at.map((to) => ({ from: to - turnOf * (1 - HOP_WAIT), to, seconds: this.whole ? SEEN_LEAP : SEEN }));
       } else if (event) A.slow = [{ from: b0 + (b1 - b0) * this.reachBy.snap, to: b0 + (b1 - b0) * this.reachBy.hit, seconds: (this.solo ? SEEN_SOLO : this.intact ? SEEN_WHOLE : SEEN) * (1 + lastInRow * next) }];
     }
     if (this.weight) {

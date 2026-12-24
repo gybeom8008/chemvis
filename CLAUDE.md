@@ -24,10 +24,10 @@ AI가 쓴 짧은 장면 대본을 화학 반응의 장면(원자, 전자, 결합
 
 ## 지킬 것
 
-- 지금 앱의 그림은 `look: 'clear'`와 `clack`, `weight`, `follow`, `intact`다([depiction.md](docs/plan/depiction.md) 2.10–2.16. 2026-12-23과 24에 윤범님 말로 기호와 움직임을 다시 고쳤다). 반응 표현을 고칠 때는 비교 화면(`/concept/`, `src/compare/compare.ts`)에서 고친 뒤 앱의 `src/ui/viewer.ts`(`compileOptions`, `drawn`)에 옮긴다.
+- 지금 앱의 그림은 `look: 'clear'`와 `clack`, `weight`, `follow`, `intact`, `solo`다([depiction.md](docs/plan/depiction.md) 2.10–2.17. 2026-12-23과 24에 윤범님 말로 기호와 움직임을 다시 고쳤다). 반응 표현을 고칠 때는 비교 화면(`/concept/`, `src/compare/compare.ts`)에서 고친 뒤 앱의 `src/ui/viewer.ts`(`compileOptions`, `drawn`)에 옮긴다.
 - 비교 화면의 왼쪽('견줄 방식')은 바로 직전 상태, 오른쪽('검토할 방식')은 이번에 바꾼 것으로 둔다.
 - 고친 화면은 사진이 아니라 윤범님이 직접 조작할 수 있는 페이지로 보인다(비교 화면에 장면이나 옵션을 더하고 push한 뒤 주소를 드린다).
-- 움직임과 그림은 먼저 코드를 읽고 수치로 확인한다: `npm test`(동선 검사 포함), `npm run flicker`(표시가 튀는지), `npm run cross`(전자쌍이 가로지르거나 늘어나는지), `npm run e2e`. 캡처(`npm run shot`)는 코드로 알 수 없는 것을 볼 때만 쓴다. 정지 화면만 보고 움직임을 확인했다고 말하지 않는다.
+- 움직임과 그림은 먼저 코드를 읽고 수치로 확인한다: `npm test`(동선 검사 포함), `npm run flicker`(표시가 튀는지), `npm run cross`(전자쌍이 가로지르거나 늘어나는지), `npm run pairs`(두 전자가 갑자기 돌아가거나 겹치거나 가리는지), `npm run e2e`. 캡처(`npm run shot`)는 코드로 알 수 없는 것을 볼 때만 쓴다. 정지 화면만 보고 움직임을 확인했다고 말하지 않는다.
 - 여럿 가운데 하나를 고르는 표시(전자쌍 방향, 전하 표시 방향)는 저장된 좌표로 한 번만 정하고 분자와 함께 회전시킨다(`src/render/pairs.ts`의 `stableDomains`, `stableFreeAngle`).
 - **실험실은 무기한 중단이다**(윤범님, 2026-11-14). 그동안 만든 것은 [archive/lab](archive/lab/README.md)에 모아 두었다. 다시 하라는 말이 있기 전에는 손대지 않는다.
 - 화면 문구와 문서는 번역 투 없이 쓴다. 학습 지문(`src/tutorial/chapters.ts`)과 문서는 해라체, 버튼 같은 화면 문구는 존댓말이다. 윤범님 계정 설정의 금지어 목록을 화면 문구에도 적용한다.
@@ -48,4 +48,5 @@ AI가 쓴 짧은 장면 대본을 화학 반응의 장면(원자, 전자, 결합
 | `npx vite preview --port 4173 --strictPort` | 빌드한 것 보기. 아래 둘에 필요 |
 | `npm run flicker` | 움직임 검사 |
 | `npm run cross` | 전자쌍이 가로지르거나 늘어나는지 |
+| `npm run pairs` | 두 전자가 갑자기 돌아가거나, 겹치거나, 가리는지(앱의 모든 장면. `PART=1/4`로 나눈다) |
 | `npm run shot -- out.png <장면 이름 또는 대본 파일> <단계:시간,...>` | 장면 캡처 |

@@ -84,6 +84,6 @@ export function pairsKeyRows(palette: Palette, heat = true, membrane?: { left: b
 }
 
 /** The note under the rows. */
-export const PAIRS_LAW = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요. 반응하는 순간은 아주 짧아서 느리게 보여 줘요. 번쩍임과 물결은 열이 클수록 뚜렷해요.';
+export const PAIRS_LAW = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요. 반응하는 순간은 아주 짧아서 느리게, 전자쌍 하나씩 차례로 보여 줘요. 그동안 나머지는 흐려져요. 번쩍임과 물결은 열이 클수록 뚜렷해요.';
 /** The same where the heat is not shown. */
-export const PAIRS_LAW_COLD = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요. 반응하는 순간은 아주 짧아서 느리게 보여 줘요.';
+export const PAIRS_LAW_COLD = '색과 빛은 전자를 센 결과예요. 전자가 간 곳은 −, 떠난 곳은 +가 돼요. 반응하는 순간은 아주 짧아서 느리게, 전자쌍 하나씩 차례로 보여 줘요. 그동안 나머지는 흐려져요.';

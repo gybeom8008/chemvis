@@ -276,11 +276,12 @@ compare 14장면, chapters 25대본, examples 5대본, lessons 13대본을 컴�
 | examples/li-battery · 6 | 쓸 수 있는 리튬이 줄어든 만큼, 전지에 저장할 수 있는 전기의 양(용량)도 줄어요. 오래 쓴 전지의 수명이 짧아지는 주된 까닭이 이것이에요 | -835.410 | 아니오 | — | — | ‡ 생략 모형 |
 | examples/mitochondria · 1 | ATP는 세포가 근육을 움직이거나 물질을 나를 때 쓰는 분자예요. ADP에 인산을 하나 더 이으면 ATP가 돼요. 그런데 ADP와 인산은 둘 다 −를 띠어서, 가까워지면 서로 밀어내요 | 0 | 아니오 | — | — | — |
 | examples/mitochondria · 2 | 그래서 ATP 합성 효소라는 단백질이 둘을 밀어붙여서 이어요. 먼저 ADP와 인산이 효소의 주머니에 있는 +에 끌려 들어와요. 아직은 서로 떨어져 있어요 | 0 | 아니오 | — | — | — |
-| examples/mitochondria · 3 | 미는 힘은 수소 이온(H+)에서 나와요. 음식에서 온 전자가 미토콘드리아의 막에 박힌 전자 전달계를 지나가면, H+가 아래에서 위로 옮겨져요. 그래서 위에는 +가 모이고 아래에는 −가 남아요 | 0 | 아니오 | — | — | — |
-| examples/mitochondria · 4 | 위의 H+는 아래의 −에 끌리지만, 내려갈 길은 효소의 바퀴뿐이에요. H+가 하나 내려갈 때마다 바퀴가 한 칸씩 돌고, 바퀴에 달린 굽은 축도 함께 돌면서 인산을 ADP 쪽으로 밀어요 | 0 | 아니오 | — | — | — |
-| examples/mitochondria · 5 | 바짝 눌린 ADP와 인산이 이어져 ATP가 되고, 물 분자 하나가 빠져나와요 | null | 아니오 | ADP, ATP | — | — |
-| examples/mitochondria · 6 | H+가 더 내려오면 축이 더 돌아서 비켜나요. 그러면 주머니가 헐거워져서, 붙잡혀 있던 ATP가 빠져나와요 | 0 | 아니오 | — | — | — |
-| examples/mitochondria · 7 | ATP 안에는 서로 밀어내는 인산들이 이어져 있어요. 물이 그 사이를 끊으면 인산이 튕겨 나가요. 세포의 단백질은 ATP를 이렇게 끊으면서 모양이 바뀌고, 그래서 근육이 움직이고 물질이 옮겨져요 | null | 아니오 | ADP, ATP | — | — |
+| examples/mitochondria · 3 | 미는 힘은 수소 이온(H+)에서 나와요. 산소는 전자를 아주 세게 끌어당겨요. 음식에서 온 전자 두 개가 막 위쪽을 돌아 산소까지 끌려가고, +인 H+는 전자에 붙어 함께 올라가요. 그런데 위에서 산소로 내려가는 길은 전자만 지나갈 수 있어요. 그래서 H+는 위에 남아요 | null | 아니오 | O2- | — | — |
+| examples/mitochondria · 4 | 전자가 산소로 갈 때마다 같은 일이 되풀이돼요. 위에는 +인 H+가 쌓이고, 아래에는 전자를 받아 −가 된 산소가 늘어나요 | null | 아니오 | O2- | — | — |
+| examples/mitochondria · 5 | 위의 H+는 아래의 −에 끌리지만, 내려갈 길은 효소의 바퀴뿐이에요. H+가 하나 내려갈 때마다 바퀴가 한 칸씩 돌고, 바퀴에 달린 굽은 축도 함께 돌면서 인산을 ADP 쪽으로 밀어요. 내려온 H+는 −인 산소와 만나 물이 돼요 | null | 아니오 | O2- | — | — |
+| examples/mitochondria · 6 | 바짝 눌린 ADP와 인산이 이어져 ATP가 되고, 물 분자 하나가 빠져나와요 | null | 아니오 | ADP, ATP | — | — |
+| examples/mitochondria · 7 | H+가 더 내려오면 축이 더 돌아서 비켜나요. 그러면 주머니가 헐거워져서, 붙잡혀 있던 ATP가 빠져나와요 | null | 아니오 | O2- | — | — |
+| examples/mitochondria · 8 | ATP 안에는 서로 밀어내는 인산들이 이어져 있어요. 물이 그 사이를 끊으면 인산이 튕겨 나가요. 세포의 단백질은 ATP를 이렇게 끊으면서 모양이 바뀌고, 그래서 근육이 움직이고 물질이 옮겨져요 | null | 아니오 | ADP, ATP | — | — |
 | examples/root · 1 | 점토 알갱이 표면의 음전하 부위에 K+와 Ca2+가 흡착해 있어요. 이 상태로는 뿌리가 흡수할 수 없어요 | 0 | 아니오 | — | — | — |
 | examples/root · 2 | 뿌리털 세포는 ATP 에너지를 써서 H+를 흙 속 물로 내보내요. +를 띤 H+가 나간 만큼 세포 안쪽에는 −가 남아요 | 0 | 아니오 | — | — | — |
 | examples/root · 3 | 이 H+가 점토 표면에서 K+가 있던 부위를 차지하고, 떨어져 나온 K+는 흙 속 물로 나와요(이온 교환) | 0 | 아니오 | — | — | — |
@@ -352,8 +353,8 @@ compare 14장면, chapters 25대본, examples 5대본, lessons 13대본을 컴�
 
 | 화학식 | 발견한 단계 | 보완 방향 |
 |---|---|---|
-| ADP | examples/mitochondria:5, examples/mitochondria:7 | Ad로 아데노신 부분을 생략했다. 실제 분자와 전하·양성자화 조건을 먼저 대응해야 한다. |
-| ATP | examples/mitochondria:5, examples/mitochondria:7 | Ad로 아데노신 부분을 생략했다. 생화학 ΔG를 생성 엔탈피로 대신하지 않는다. |
+| ADP | examples/mitochondria:6, examples/mitochondria:8 | Ad로 아데노신 부분을 생략했다. 실제 분자와 전하·양성자화 조건을 먼저 대응해야 한다. |
+| ATP | examples/mitochondria:6, examples/mitochondria:8 | Ad로 아데노신 부분을 생략했다. 생화학 ΔG를 생성 엔탈피로 대신하지 않는다. |
 | C2H5+ | compare/add:3, compare/add:5, chapters/addition:3, chapters/addition:5 | 물속 에틸 양이온 중간체 값이 없다. 기체 이온 값을 대신 넣지 않는다. |
 | Ca2+ | examples/limestone:6, examples/limestone:7 | 양성자를 받은 CaCO3 표면을 순수 염으로 식별하지 못했다. aq 값 부족이 아니라 고체 표면 상태를 모르는 경우이다. |
 | CH6N+ | compare/subst:3, chapters/substitution:3 | 메틸암모늄 수용액 생성 엔탈피 원문 수치를 확보하지 못했다. |
@@ -362,6 +363,7 @@ compare 14장면, chapters 25대본, examples 5대본, lessons 13대본을 컴�
 | CuH12N42+ | compare/coord:3, chapters/coordination:3 | 테트라암민구리(II) 수용액 값과 수화 조건을 확보하지 못했다. |
 | HCO3- | examples/limestone:6, examples/limestone:7 | 양성자를 받은 CaCO3 표면을 순수 염으로 식별하지 못했다. aq 값 부족이 아니라 고체 표면 상태를 모르는 경우이다. |
 | Na+ | lessons/3-01.md:1:3, lessons/3-01.md:1:5, lessons/3-01.md:1:6, lessons/3-01.md:1:7 | 기체 Na+ 값이 없다. 이 수업은 gas 무대이므로 aq 값을 대신 쓸 수 없다. |
+| O2- | examples/mitochondria:3, examples/mitochondria:4, examples/mitochondria:5, examples/mitochondria:7 | 물속에 홀로 있는 산화 이온의 값은 없다. 실제로는 전자를 받는 것과 거의 함께 H+를 받아 물이 된다. |
 
 추가 확보 우선순위는 CH3Br(aq)와 CH6N+(aq), CuH12N42+(aq), 글라이신·펩타이드(aq) 순으로 제안한다. CH3Br과 중성 펩타이드는 null 목록에는 없지만 현재 결과에 결합 어림이 섞인다. C2H5+는 짧게 존재하는 중간체라 안정한 수용액 표준값을 억지로 넣기보다 첨가 반응 전체를 묶어 계산하는 편이 낫다. ADP·ATP는 전하·pH·Mg 결합과 생략 구조를 먼저 정해야 한다. 표면 고체 이온에 독립적인 s 생성 엔탈피를 부여하는 방식도 피해야 한다.
 

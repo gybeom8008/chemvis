@@ -1,6 +1,7 @@
 import { ELECTRONEGATIVITY, element } from '../chem/elements';
 import { LIBRARY, formulaCharge } from '../chem/library';
 import type { Vec } from '../util/math';
+import type { Relay } from './relay';
 
 export interface Atom {
   id: string;
@@ -90,6 +91,8 @@ export interface LeftBehind {
   with?: string;
   /** The particle that left it (an atom of it). */
   by?: string;
+  /** It is not a mark at the membrane but one of the two electrons too many of this atom, an O that electrons have gone to (relay.ts). */
+  on?: string;
 }
 
 export interface Protein {
@@ -103,6 +106,8 @@ export interface Protein {
   turn?: number;
   /** Synthase: the two atoms in its pocket that are to be joined, that of the molecule at the wall and that of the one at the axle. */
   holds?: { wall: string; axle: string };
+  /** Pump: electrons drive it (relay.ts). */
+  relay?: Relay;
 }
 
 export const bondKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -135,7 +140,7 @@ export function cloneWorld(w: World): World {
     lens: { ...w.lens },
     counter: w.counter,
     plate: { ...w.plate },
-    proteins: w.proteins.map((p) => ({ ...p })),
+    proteins: w.proteins.map((p) => ({ ...p, ...(p.relay ? { relay: { ...p.relay, seats: [...p.relay.seats] } } : {}) })),
     ...(w.left ? { left: w.left.map((x) => ({ ...x })) } : {}),
   };
 }

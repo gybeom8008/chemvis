@@ -101,6 +101,7 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="lines-between">둘을 잇는 선이 있던 움직임</option>
           <option value="jumping">전자쌍이 순간에 바뀌던 움직임</option>
           <option value="atonce">한순간에 바뀌던 움직임</option>
           <option value="noweight">무게가 없던 움직임</option>
@@ -110,7 +111,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>잇는 선 없이, 전자쌍을 감싼 주머니가 끌리는 쪽으로 빨려 나감</small>
+        <figcaption>검토할 방식 <small>옮겨 가는 전자쌍 하나만 또렷하고 나머지는 물러남</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -133,22 +134,23 @@ app.innerHTML = `
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(s) as T;
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
-oldStage.pull = 'lines';
+oldStage.solo = false;
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (a pull as lines from the one to the other), or an older way.
+// Left: the state just before the change under review (all pairs of an event nearly at once, everything else as strong as they), or an older way.
 const setLeft = (v: string) => {
-  const which = v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
+  const which = v === 'lines-between' || v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
   // (Each older way is without what came after it.)
-  const age = ['prev', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
-  oldStage.look = age <= 3 ? 'clear' : 'color';
-  oldStage.weight = oldStage.grip = age <= 2;
-  oldStage.follow = age <= 1;
-  oldStage.intact = age <= 0;
+  const age = ['prev', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
+  oldStage.look = age <= 4 ? 'clear' : 'color';
+  oldStage.weight = oldStage.grip = age <= 3;
+  oldStage.follow = age <= 2;
+  oldStage.intact = age <= 1;
+  oldStage.pull = age <= 0 ? 'pouch' : 'lines';
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. A pull is told by the pouch of the electrons alone, which is sucked toward the other atom (docs/plan/depiction.md 2.15).
+// Right: under review. One pair moves at a time, and all else steps back while it does (docs/plan/depiction.md 2.17).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

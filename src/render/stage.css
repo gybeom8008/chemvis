@@ -841,6 +841,17 @@ svg[data-skin='clear'] .etrail {
 .groove.way {
   opacity: 0.22;
 }
+.relay {
+  fill: none;
+}
+.relay.way {
+  stroke: #c9c4b4;
+}
+.relay.flap {
+  stroke: #57523f;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
 /* The charge that is left behind when a charged particle goes through a membrane: the opposite of its own. */
 .left circle {
   fill: var(--q-neg);

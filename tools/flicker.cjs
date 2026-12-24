@@ -10,7 +10,7 @@
 const { chromium } = require('playwright');
 const args = process.argv.slice(2);
 const base = args[0] && args[0].startsWith('http') ? args.shift() : 'http://localhost:4173/concept/';
-const jobs = args.length ? args : ['lime:1,2,3,4,5', 'acid:0,1,2', 'base:0,1', 'neutral:1,2', 'subst:1,2', 'add:1,2,4', 'cond:1,2,4', 'coord:1,2', 'redox:1,2,3', 'radical:0,1,2', 'cell:1,2,3', 'solid:1,2,3', 'metal:1,2,3', 'atp:0,1,2,3,4,5,6', 'membrane:3,4'];
+const jobs = args.length ? args : ['lime:1,2,3,4,5', 'acid:0,1,2', 'base:0,1', 'neutral:1,2', 'subst:1,2', 'add:1,2,4', 'cond:1,2,4', 'coord:1,2', 'redox:1,2,3', 'radical:0,1,2', 'cell:1,2,3', 'solid:1,2,3', 'metal:1,2,3', 'atp:0,1,2,3,4,5,6,7', 'membrane:3,4'];
 const LIMIT = 14;
 // Which stage of the compare page to measure: the new drawing style (right) by default; SIDES=old,new measures both.
 const SIDES = (process.env.SIDES || 'new').split(',');
@@ -42,7 +42,8 @@ const SIDES = (process.env.SIDES || 'new').split(',');
             for (const c of svg.querySelectorAll('circle.atom[data-id]')) atoms[c.dataset.id] = [+c.getAttribute('cx'), +c.getAttribute('cy'), +c.getAttribute('r')];
             const marks = [];
             // (What is behind the disc of its atom is not seen: it goes by there while a bond swings past.)
-            const push = (kind, el, x, y) => { const a = atoms[el.dataset.a]; if (a && !(kind !== 'charge' && Math.hypot(x - a[0], y - a[1]) < a[2])) marks.push([kind, el.dataset.a, Math.atan2(y - a[1], x - a[0]) * 180 / Math.PI]); };
+            // (Nor what has all but faded, and another sign is another mark: one that goes in one place while a new one comes up in another has not hopped.)
+            const push = (kind, el, x, y) => { const a = atoms[el.dataset.a]; if (a && !(kind === 'charge' && +(el.getAttribute('opacity') ?? 1) < 0.12) && !(kind !== 'charge' && Math.hypot(x - a[0], y - a[1]) < a[2])) marks.push([kind, el.dataset.a + (kind === 'charge' ? ' ' + el.textContent : ''), Math.atan2(y - a[1], x - a[0]) * 180 / Math.PI]); };
             for (const el of svg.querySelectorAll('.pe[data-a], .lp[data-a]')) push('electron', el, +el.getAttribute('cx'), +el.getAttribute('cy'));
             for (const el of svg.querySelectorAll('.pouch[data-a]')) push('pouch', el, +el.getAttribute('x2'), +el.getAttribute('y2'));
             for (const el of svg.querySelectorAll('.ionq[data-a]')) push('charge', el, +el.getAttribute('x'), +el.getAttribute('y'));

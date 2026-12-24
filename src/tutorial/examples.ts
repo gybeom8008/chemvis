@@ -115,15 +115,16 @@ step "쓸 수 있는 리튬이 줄어든 만큼, 전지에 저장할 수 있는 
     script: s(`
 scene "미토콘드리아가 ATP를 만들 때"
 stage mito
-protein e = pump at 170
-protein a = synthase at 440
+protein e = pump at 124
+protein a = synthase at 520
 crowd H2O in outside 8
-crowd H2O in inside 14
-place H+ at 55,300 x3
-place H+ at 90,380 x3
-place H+ at 640,60
-mol p = H2PO4- at 330,548
-mol d = ADP at 700,548
+crowd H2O in inside 12
+place H+ at 44,382 x2
+place H+ at 44,420 x2
+place H+ at 44,458 x2
+place H+ at 720,60
+mol p = H2PO4- at 400,548
+mol d = ADP at 780,548
 
 step "ATP는 세포가 근육을 움직이거나 물질을 나를 때 쓰는 분자예요. ADP에 인산을 하나 더 이으면 ATP가 돼요. 그런데 ADP와 인산은 둘 다 −를 띠어서, 가까워지면 서로 밀어내요"
   repel d.O7 p.P
@@ -132,10 +133,14 @@ step "ATP는 세포가 근육을 움직이거나 물질을 나를 때 쓰는 분
 step "그래서 ATP 합성 효소라는 단백질이 둘을 밀어붙여서 이어요. 먼저 ADP와 인산이 효소의 주머니에 있는 +에 끌려 들어와요. 아직은 서로 떨어져 있어요"
   bind p.P d.O7 to a
   note a "ATP 합성 효소"
-step "미는 힘은 수소 이온(H+)에서 나와요. 음식에서 온 전자가 미토콘드리아의 막에 박힌 전자 전달계를 지나가면, H+가 아래에서 위로 옮겨져요. 그래서 위에는 +가 모이고 아래에는 −가 남아요"
-  pump e 6 H+ out by e-
+step "미는 힘은 수소 이온(H+)에서 나와요. 산소는 전자를 아주 세게 끌어당겨요. 음식에서 온 전자 두 개가 막 위쪽을 돌아 산소까지 끌려가고, +인 H+는 전자에 붙어 함께 올라가요. 그런데 위에서 산소로 내려가는 길은 전자만 지나갈 수 있어요. 그래서 H+는 위에 남아요"
+  pump e 2 H+ out by e-
+  note e.O1 "산소"
+  note e.e- "음식에서 온 전자"
+step "전자가 산소로 갈 때마다 같은 일이 되풀이돼요. 위에는 +인 H+가 쌓이고, 아래에는 전자를 받아 −가 된 산소가 늘어나요"
+  pump e 4 H+ out by e-
   note e "전자 전달계"
-step "위의 H+는 아래의 −에 끌리지만, 내려갈 길은 효소의 바퀴뿐이에요. H+가 하나 내려갈 때마다 바퀴가 한 칸씩 돌고, 바퀴에 달린 굽은 축도 함께 돌면서 인산을 ADP 쪽으로 밀어요"
+step "위의 H+는 아래의 −에 끌리지만, 내려갈 길은 효소의 바퀴뿐이에요. H+가 하나 내려갈 때마다 바퀴가 한 칸씩 돌고, 바퀴에 달린 굽은 축도 함께 돌면서 인산을 ADP 쪽으로 밀어요. 내려온 H+는 −인 산소와 만나 물이 돼요"
   cross 3 H+ via a
 step "바짝 눌린 ADP와 인산이 이어져 ATP가 되고, 물 분자 하나가 빠져나와요"
   condensation p.P d.O7

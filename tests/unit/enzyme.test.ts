@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { compile } from '../../src/engine/compile';
 import { NOTCH, STROKE, bulgeAt, pressOf, shut, turnAt } from '../../src/engine/enzyme';
+import { SEAT, WIRE, flapAt, flapOpen, legOf, seatAt, wireOf } from '../../src/engine/relay';
 import { trackAt, type StepAnim, type Timeline } from '../../src/engine/timeline';
 import { component, componentCharge, type World } from '../../src/engine/world';
 import { element } from '../../src/chem/elements';
@@ -8,10 +9,11 @@ import { CHAPTERS } from '../../src/tutorial/chapters';
 import { EXAMPLES } from '../../src/tutorial/examples';
 import { compileOptions } from '../../src/ui/viewer';
 
-const run = (src: string): Timeline => {
+/** `narrow`: with no room for the O of an electron transport chain, which is said (and nothing else is). */
+const run = (src: string, narrow = false): Timeline => {
   const r = compile(src, compileOptions('pairs'));
   expect(r.errors).toEqual([]);
-  expect(r.warnings).toEqual([]);
+  expect(narrow ? r.warnings.filter((w) => !w.message.includes('산소')) : r.warnings).toEqual([]);
   return r.timeline!;
 };
 const example = (id: string) => EXAMPLES.find((e) => e.id === id)!.script;
@@ -21,7 +23,7 @@ const times = Array.from({ length: 101 }, (_, i) => i / 100);
 
 describe('ATP synthase: everything follows from the turn of the wheel', { timeout: 60000 }, () => {
   const tl = run(example('mitochondria'));
-  const [repel, bind, pump, press, join, open, cut] = tl.steps;
+  const [repel, bind, first, pump, press, join, open, cut] = tl.steps;
   const m = tl.stage.membrane!;
   const enzyme = press.after.proteins.find((p) => p.kind === 'synthase')!;
   const P = named(tl.initial, 'p', 'P'), O7 = named(tl.initial, 'd', 'O7');
@@ -76,15 +78,125 @@ describe('ATP synthase: everything follows from the turn of the wheel', { timeou
       expect(a.x > box.x + 12 && a.x < box.x + box.w - 12 && a.y > m.y1 + 12 && a.y < box.y + box.h - 12, `${tl.steps.indexOf(s) + 1} ${a.id} ${a.x.toFixed(0)},${a.y.toFixed(0)}`).toBe(false);
     }
   });
-  it('shows as many − below as + have gone up, and each + that comes down lies beside one', () => {
-    expect(pump.after.left).toHaveLength(6);
-    expect(press.after.left!.filter((l) => l.with)).toHaveLength(3);
-    expect(open.after.left!.filter((l) => l.with)).toHaveLength(6);
-    for (const l of open.after.left!) {
-      const h = open.after.atoms.get(l.with!)!;
-      expect(Math.hypot(h.x - l.x, h.y - l.y)).toBeLessThan(40);
+  it('shows as many − below as + have gone up: it is on the O that the electrons have gone to', () => {
+    const charge = (w: World) => ['e.O1', 'e.O2', 'e.O3'].map((id) => componentCharge(w, component(w, id)));
+    expect([bind, first, pump, press, open].map((s) => charge(s.after))).toEqual([[0, 0, 0], [-2, 0, 0], [-2, -2, -2], [-2, -1, 0], [0, 0, 0]]);
+    expect([first, pump, press, open].map((s) => s.after.left!.filter((l) => !l.with).length)).toEqual([2, 6, 3, 0]);
+    // What comes down joins them: three molecules of water.
+    for (const id of ['e.O1', 'e.O2', 'e.O3']) expect(component(open.after, id)).toHaveLength(3);
+  });
+});
+
+describe('an electron transport chain: an O below draws the electrons, and they draw the H+', { timeout: 60000 }, () => {
+  const tl = run(example('mitochondria'));
+  const m = tl.stage.membrane!, chain = tl.initial.proteins.find((p) => p.relay)!, { side, seats } = chain.relay!;
+  const drives = tl.steps.filter((s) => s.carriers?.length);
+  const go = (s: StepAnim, c: NonNullable<StepAnim['carriers']>[number], t: number) => trackAt(c.keys, t);
+
+  it('every pair ends on an O of its own, in the place that was empty, in the moment in which that O becomes −', () => {
+    expect(drives.map((s) => s.carriers!.length)).toEqual([1, 2]);
+    drives.flatMap((s) => s.carriers!.map((c) => ({ s, c }))).forEach(({ s, c }, i) => {
+      const O = s.after.atoms.get(seats[i])!, end = go(s, c, c.there!);
+      expect(Math.hypot(end.x - O.x, end.y - (O.y - element('O').r - 5.5))).toBeLessThan(1);
+      const stage = s.stages!.find((x) => x.world.atoms.get(O.id)!.lp === 4)!;
+      expect(stage.from).toBeCloseTo(c.there!, 6);
+      expect(s.before.atoms.get(O.id)!.skip).toBe(1);
+      expect(O.skip).toBeUndefined();
+    });
+  });
+  it('takes two H+ along on its back, the whole of the way up, and they stay above', () => {
+    for (const s of drives) for (const c of s.carriers!) {
+      expect(c.takes).toHaveLength(2);
+      for (const x of c.takes!) {
+        const from = x.from + 0.4 / s.duration;
+        for (const t of times.map((u) => from + (x.free - 0.7 / s.duration - from) * u)) {
+          const [e, h] = [go(s, c, t), at(s, x.id, t)];
+          expect(Math.hypot(e.x - h.x, e.y - h.y), `${x.id} at ${t.toFixed(2)}`).toBeLessThan(24);
+        }
+        expect(s.after.atoms.get(x.id)!.y).toBeLessThan(m.y0);
+      }
     }
-    expect(pump.carriers).toHaveLength(2);
+  });
+  it('goes down where no H+ can: the wire is narrower than one, and none is ever in it', () => {
+    expect(WIRE).toBeLessThan(2 * element('H').r);
+    const wire = wireOf(chain.x, side);
+    for (const s of tl.steps) for (const id of s.after.atoms.keys()) if (id.startsWith('H+')) {
+      for (const t of times) { const p = at(s, id, t); expect(Math.abs(p.x - wire) < 20 && p.y > m.y0 - 10 && p.y < m.y1 + 40, `${id} at ${t}`).toBe(false); }
+    }
+  });
+  it('is faster the nearer it comes to the O', () => {
+    const [s] = drives, c = s.carriers![0], free = c.takes![0].free, v = (t: number) => { const [p, q] = [go(s, c, t - 0.004), go(s, c, t + 0.004)]; return Math.hypot(p.x - q.x, p.y - q.y); };
+    const speeds = [0.2, 0.4, 0.6, 0.8, 0.95].map((u) => v(free + (c.there! - free) * u));
+    speeds.slice(1).forEach((x, i) => expect(x).toBeGreaterThan(speeds[i]));
+  });
+  it('opens its flap for what pushes up from below, and is shut at all other times', () => {
+    const x = legOf(chain.x, side), y = flapAt(m);
+    expect(flapOpen(chain.x, side, m, [{ x, y: y + 40, r: 10 }])).toBe(0);
+    expect(flapOpen(chain.x, side, m, [{ x, y, r: 10 }])).toBeGreaterThan(0.8);
+    expect(flapOpen(chain.x, side, m, [{ x, y: y - 50, r: 10 }])).toBe(0);
+    expect(flapOpen(chain.x, side, m, [{ x: x + 60, y, r: 10 }])).toBe(0);
+  });
+  it('stands the other way round where there is no room; and where an O would be missing it is the plain pump, and says so', () => {
+    const src = (pump: number, wheel: number) => example('mitochondria').replace('pump at 124', `pump at ${pump}`).replace('synthase at 520', `synthase at ${wheel}`);
+    const made = (pump: number, wheel: number) => compile(src(pump, wheel), compileOptions('pairs'));
+    const kinds = (pump: number, wheel: number) => { const r = made(pump, wheel).timeline!.initial.proteins.find((p) => p.kind === 'pump')!.relay; return r ? [r.side, r.seats.length] : null; };
+    // (As the guide has it: 190 for the first O and 84 for each one more.)
+    for (const [pump, wheel] of [[124, 520], [60, 418], [124, 482]]) expect([kinds(pump, wheel), made(pump, wheel).warnings]).toEqual([[1, 3], []]);
+    for (const [pump, wheel] of [[124, 440], [170, 440], [124, 340]]) {
+      const { errors, warnings, timeline } = made(pump, wheel);
+      expect([errors, timeline!.initial.proteins.find((p) => p.kind === 'pump')!.relay]).toEqual([[], undefined]);
+      expect(warnings.map((w) => w.message).join()).toContain('산소 3개');
+      // (No label for what is not there.)
+      expect(timeline!.steps[2].notes).toEqual([]);
+    }
+    const right = run('stage mito\nprotein e = pump at 880\nplace H+ at 860,380 x3\nplace H+ at 860,430 x3\nstep "x"\n  pump e 6 H+ out by e-\n');
+    expect(right.initial.proteins[0].relay).toEqual({ side: -1, seats: ['e.O1', 'e.O2', 'e.O3'] });
+    expect(right.steps[0].after.atoms.get('e.O3')!.lp).toBe(4);
+    expect(seatAt(100, -1, m, 1).x - seatAt(100, -1, m, 0).x).toBe(-SEAT);
+  });
+  it('as many − come to be below as H+ have gone up, wherever it stands', () => {
+    for (const pump of [124, 170]) {
+      const r = compile(`stage mito\nprotein e = pump at ${pump}\nprotein a = synthase at ${pump === 124 ? 520 : 440}\nplace H+ at 44,366 x2\nplace H+ at 44,406 x2\nplace H+ at 44,446 x2\nstep "x"\n  pump e 6 H+ out by e-\nstep "y"\n  cross 6 H+ via a\n`, compileOptions('pairs'));
+      expect(r.errors).toEqual([]);
+      const [up, down] = r.timeline!.steps.map((s) => s.after);
+      expect((up.left ?? []).filter((l) => !l.with)).toHaveLength(6);
+      expect((down.left ?? []).filter((l) => !l.with)).toHaveLength(0);
+    }
+  });
+  it('one pair is on its way at a time', () => {
+    const go = (tl.steps[3].carriers ?? []).map((c) => [c.from, c.there!]);
+    expect(go).toHaveLength(2);
+    expect(go[1][0]).toBeGreaterThan(go[0][1]);
+  });
+  it('may have the name of a molecule: that name then stands for the molecule', () => {
+    const lines = ['protein p = pump at 124', 'protein a = synthase at 520', 'place H+ at 44,366 x4', 'place H+ at 44,430 x2', 'mol p = H2PO4- at 400,548', 'mol d = ADP at 780,548'];
+    for (const list of [lines, [...lines.slice(4), ...lines.slice(0, 4)]]) {
+      const tl = run(`stage mito\n${list.join('\n')}\nstep "1"\n  bind p.P d.O7 to a\nstep "2"\n  pump p 6 H+ out by e-\nstep "3"\n  cross 3 H+ via a\nstep "4"\n  condensation p.P d.O7\n`);
+      expect(tl.initial.proteins.find((p) => p.kind === 'pump')!.relay!.seats).toHaveLength(3);
+      expect(component(tl.steps[3].after, named(tl.initial, 'p', 'P'))).toContain(named(tl.initial, 'd', 'O7'));
+    }
+  });
+  it('knows where the other proteins really stand', () => {
+    for (const other of ['synthase at 700', 'synthase', 'channel H+']) {
+      const tl = compile(`stage mito\nprotein e = pump at 300\nprotein a = ${other}\nplace H+ at 44,366 x6\nstep "x"\n  pump e 6 H+ out by e-\n`, compileOptions('pairs')).timeline!;
+      const [e, a] = tl.initial.proteins, box = a.kind === 'synthase' ? pressOf(a.x, m).box : { x: a.x - 36, w: 72 };
+      for (const id of e.relay?.seats ?? []) { const { x } = tl.initial.atoms.get(id)!; expect(x > box.x - 30 && x < box.x + box.w + 30, `${other}: ${id}`).toBe(false); }
+    }
+  });
+  it('its O are for its own electrons, and it goes in a step of its own', () => {
+    const head = 'stage mito\nprotein e = pump at 124\nplace H+ at 44,366 x2\nmol a = H3O+ at 700,450\nmol b = OH- at 780,450\n';
+    const says = (steps: string) => compile(head + steps, compileOptions('pairs')).errors.map((x) => x.message).join();
+    expect(says('step "x"\n  transfer a.H1 to e.O1\nstep "y"\n  pump e 2 H+ out by e-\n')).toContain('전자 전달계에 딸린 산소');
+    expect(says('step "x"\n  approach b.O a.H1\nstep "y"\n  pump e 2 H+ out by e-\n  transfer a.H1 to b.O\n')).toContain('단계를 나누어');
+    expect(says('step "x"\n  approach b.O a.H1\nstep "y"\n  pump e 2 H+ out by e-\nstep "z"\n  transfer a.H1 to b.O\n')).toBe('');
+  });
+  it('an ATP synthase to the left of it does not send H+ to it through its own head', () => {
+    const right = run('stage mito\nprotein a = synthase at 300\nprotein e = pump at 900\nplace H+ at 940,360 x4\nstep "x"\n  pump e 4 H+ out by e-\nstep "y"\n  cross 3 H+ via a\n');
+    const box = pressOf(300, m).box, s = right.steps[1];
+    for (const id of s.tracks.keys()) if (s.before.atoms.get(id)!.el === 'H') for (const t of times) {
+      const p = at(s, id, t);
+      expect(p.x > box.x - 4 && p.x < box.x + box.w + 4 && p.y > box.y - 4 && p.y < box.y + box.h + 4).toBe(false);
+    }
   });
 });
 
@@ -110,7 +222,7 @@ describe('a + that goes through a membrane leaves a − behind, whatever takes i
 describe('a phosphate that is joined or cut', { timeout: 60000 }, () => {
   it('keeps its four bonds as far apart as they can be', () => {
     const tl = run(example('mitochondria'));
-    for (const s of [tl.steps[4], tl.steps[6]]) {
+    for (const s of [tl.steps[5], tl.steps[7]]) {
       const w = s.after;
       const P = w.atoms.get(named(tl.initial, 'p', 'P'))!;
       const angs = [...w.bonds.values()].filter((b) => b.a === P.id || b.b === P.id).map((b) => w.atoms.get(b.a === P.id ? b.b : b.a)!).map((x) => (Math.atan2(x.y - P.y, x.x - P.x) * 180) / Math.PI).sort((p, q) => p - q);
@@ -121,7 +233,7 @@ describe('a phosphate that is joined or cut', { timeout: 60000 }, () => {
   });
   it('makes room for the water that cuts it: five stand evenly round P, and nothing lies over anything', () => {
     const tl = run(example('mitochondria'));
-    const s = tl.steps[6], P = named(tl.initial, 'p', 'P');
+    const s = tl.steps[7], P = named(tl.initial, 'p', 'P');
     const near = (id: string) => [...s.before.bonds.values()].filter((b) => b.a === id || b.b === id).map((b) => (b.a === id ? b.b : b.a));
     const come = [...s.after.bonds.values()].filter((b) => b.a === P || b.b === P).map((b) => (b.a === P ? b.b : b.a)).find((x) => !near(P).includes(x))!;
     const hit = s.strike! * 0.98, p = at(s, P, hit);
@@ -194,8 +306,8 @@ describe('the charge left at a membrane is the charge that has gone', { timeout:
 describe('what an author may write with an ATP synthase', { timeout: 60000 }, () => {
   const ex = example('mitochondria');
   it('wherever it stands, no H+ that comes out of it goes through its head', () => {
-    for (const [pump, x] of [[130, 340], [150, 380], [170, 440], [170, 590]]) {
-      const tl = run(ex.replace('pump at 170', `pump at ${pump}`).replace('synthase at 440', `synthase at ${x}`));
+    for (const [pump, x] of [[124, 340], [124, 440], [124, 520], [150, 590]]) {
+      const tl = run(ex.replace('pump at 124', `pump at ${pump}`).replace('synthase at 520', `synthase at ${x}`), x < 482);
       const box = pressOf(x, tl.stage.membrane!).box;
       for (const s of tl.steps) for (const id of s.after.atoms.keys()) {
         if (!id.startsWith('H+')) continue;
@@ -205,9 +317,9 @@ describe('what an author may write with an ATP synthase', { timeout: 60000 }, ()
     }
   });
   it('wherever it stands and however much water there is, the water that cuts the ATP lies over none of its atoms', () => {
-    for (const [from, to] of [['synthase at 440', 'synthase at 380'], ['synthase at 440', 'synthase at 590'], ['H2O in inside 14', 'H2O in inside 20'], ['H2O in inside 14', 'H2O in inside 30']]) {
+    for (const [from, to] of [['synthase at 520', 'synthase at 450'], ['synthase at 520', 'synthase at 590'], ['H2O in inside 12', 'H2O in inside 18'], ['H2O in inside 12', 'H2O in inside 28']]) {
       expect(ex).toContain(from);
-      const tl = run(ex.replace(from, to)), s = tl.steps[6], P = named(tl.initial, 'p', 'P');
+      const tl = run(ex.replace(from, to), to.endsWith(' 450')), s = tl.steps[7], P = named(tl.initial, 'p', 'P');
       const near = (w: World) => [...w.bonds.values()].filter((b) => b.a === P || b.b === P).map((b) => (b.a === P ? b.b : b.a));
       const come = near(s.after).find((x) => !near(s.before).includes(x))!;
       const over: string[] = [];
@@ -219,7 +331,7 @@ describe('what an author may write with an ATP synthase', { timeout: 60000 }, ()
     }
   });
   it('the water that cuts the ATP is in the picture all the way', () => {
-    const tl = run(ex), s = tl.steps[6];
+    const tl = run(ex), s = tl.steps[7];
     for (const id of component(s.after, named(tl.initial, 'p', 'P'))) {
       const r = element(s.after.atoms.get(id)!.el).r;
       expect(Math.max(...times.map((t) => at(s, id, t).y)), id).toBeLessThan(tl.stage.height - r);

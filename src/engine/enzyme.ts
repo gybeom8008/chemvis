@@ -34,7 +34,7 @@ export const shut = (turn: number): number => (bulgeAt(turn) - bulgeAt(0)) / (bu
 export const STROKE = bulgeAt(120) - bulgeAt(0);
 
 /** The room in the pocket when it is shut: an ADP and a phosphate end to end. */
-const LENGTH = 308;
+const LENGTH = 332;
 
 export interface Press {
   /** The line along which the two lie. */

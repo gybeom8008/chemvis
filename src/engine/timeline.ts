@@ -224,16 +224,29 @@ export function chainOf(moves: { src: ElectronEnd; dst: ElectronEnd }[], isH: (i
 
 /** How far into the crossing of one pair the next one is set off (CompileOptions.follow). */
 export const NEXT_AT = 0.45;
+/** CompileOptions.solo: only as the one before comes to its place, so that the eye has one pair to follow at a time. */
+export const NEXT_SOLO = 0.88;
 
 /**
  * The clock of the pair with place `rank` in a row that ends with place `last`: outside the instant
  * (snap to hit) it is the clock of the event; inside it the pairs go one after another, each while the
  * one before is still on its way.
  */
-export function inTurn(f: number, k: Reach, rank: number, last: number): number {
+export function inTurn(f: number, k: Reach, rank: number, last: number, next = NEXT_AT): number {
   if (last <= 0 || f <= k.snap || f >= k.hit) return f;
   const y = (f - k.snap) / (k.hit - k.snap);
-  return k.snap + (k.hit - k.snap) * clamp(y * (1 + last * NEXT_AT) - rank * NEXT_AT, 0, 1);
+  return k.snap + (k.hit - k.snap) * clamp(y * (1 + last * next) - rank * next, 0, 1);
+}
+
+/**
+ * CompileOptions.solo. Whose turn it is: how much the eye is to be on the pair with place `rank` in the row (0..1). One
+ * comes up as the one before it has all but arrived, and steps back once it has come to rest itself. The last one does
+ * so when time runs at its own pace again: over `rest` of the phase (AFTERGLOW), not in a blink.
+ */
+export function onTurn(f: number, k: Reach, rank: number, last: number, next = NEXT_AT, rest = 0.2 * (1 - k.hit)): number {
+  const y = clamp((f - k.snap) / (k.hit - k.snap), 0, 1);
+  const x = y * (1 + last * next) - rank * next + (f > k.hit ? (0.4 * (f - k.hit)) / Math.min(rest, 1 - k.hit) : 0);
+  return smooth(clamp((x + 0.16) / 0.16, 0, 1)) * (1 - smooth(clamp((x - 1) / 0.4, 0, 1)));
 }
 
 /**
@@ -268,6 +281,10 @@ export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, p
 export const SEEN = 0.42;
 /** CompileOptions.intact: long enough to see a pair let go, turn and come to rest. */
 export const SEEN_WHOLE = 0.62;
+/** CompileOptions.solo: there is nothing else to look at, and time to look at it. */
+export const SEEN_SOLO = 0.78;
+/** CompileOptions.solo: how long (s) the last pair takes to step back once it has come to rest. */
+export const AFTERGLOW = 0.4;
 /** The part of a step over which its time slows down before an instant, and picks up again after it. */
 const EASE_IN = 0.012, EASE_OUT = 0.003;
 
@@ -333,7 +350,8 @@ export type NoteTarget =
   | { kind: 'lp'; id: string }
   | { kind: 'bond'; a: string; b: string }
   | { kind: 'group'; ids: string[] }
-  | { kind: 'point'; p: Vec };
+  /** `ride`: it is said of the first pair of electrons that goes through (StepAnim.carriers), until that is in the membrane. */
+  | { kind: 'point'; p: Vec; ride?: boolean };
 
 export interface NoteAnim {
   target: NoteTarget;
@@ -403,8 +421,16 @@ export interface StepAnim {
   turns?: { name: string; from: number; at: number[] }[];
   /** What a charged particle leaves behind at the membrane (World.left): from `from` on it is there; one that goes with the particle that takes it away, until `to`. */
   left?: { id: string; plus?: boolean; from: number; to?: number; keys: Keyframe[] }[];
-  /** Electron pairs that go through a pump and take what is + along: there from `from` to `to`. */
-  carriers?: { from: number; to: number; keys: Keyframe[] }[];
+  /**
+   * Electron pairs that go through a pump and take what is + along: there from `from` to `to`.
+   * `go` (relay.ts): which way it is going at each key, and when it is at its place on an atom; what it takes along,
+   * from when to when, and when that is torn off.
+   */
+  carriers?: { from: number; to: number; keys: Keyframe[]; go?: number[]; there?: number; takes?: { id: string; from: number; free: number; to: number }[] }[];
+  /** What stands when, in a step in which electrons and bonds change one after another (relay.ts, H+ that join an O): each world from `from` on. */
+  stages?: { from: number; world: World }[];
+  /** CompileOptions.solo. The membrane proteins that have a part in this step. */
+  through?: string[];
   /** Energy before and after the step (energy diagram); barrier = height of the hump above `from`. */
   energy?: { from: number; to: number; barrier?: number; unit: string };
   /**
@@ -428,6 +454,8 @@ export interface StepAnim {
    * first the electron moves of `arrows` that start and end on atoms, then `shifts`.
    */
   chain?: number[];
+  /** CompileOptions.solo. How far into the crossing of one pair the next one is set off, if not NEXT_AT. */
+  next?: number;
   /** CompileOptions.follow. The parts of the step that are shown in slow motion, and how long (s) each is seen to take. */
   slow?: { from: number; to: number; seconds: number }[];
   /** Heat given off (negative) or taken in (positive) at `strike`, in kJ per mole of this reaction. */
@@ -455,4 +483,6 @@ export interface Timeline {
   follow?: boolean;
   /** Compiled with CompileOptions.intact: a pair is drawn as one body from start to end. */
   intact?: boolean;
+  /** Compiled with CompileOptions.solo: the pair whose turn it is stands out, and the rest steps back. */
+  solo?: boolean;
 }

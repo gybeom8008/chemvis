@@ -1,3 +1,4 @@
+import { LEG, SEAT, WIRE, flapAt, legOf, relayBox, seatAt, wallOf, wireOf, type Relay } from '../engine/relay';
 import { BULGE, GROOVES, IN, NOTCH, OUT, WHEEL, bulgeAt, pressOf, seenAt } from '../engine/enzyme';
 
 /**
@@ -61,9 +62,56 @@ export function pumpBody(x: number, m: { y0: number; y1: number }): string {
   return rect('protein plate', x - 50, y, 100, h, 20) + rect('groove way', x - 35, y + 6, 70, h - 12, 14);
 }
 
+/** A closed outline through these points, its corners rounded. */
+function outline(pts: [number, number][], r: number): string {
+  const all = pts.filter((p, i) => { const q = pts[(i + 1) % pts.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.5; });
+  let d = '';
+  all.forEach((p, i) => {
+    const [a, b] = [all[(i + all.length - 1) % all.length], all[(i + 1) % all.length]];
+    const to = (q: [number, number]) => { const l = Math.hypot(q[0] - p[0], q[1] - p[1]), k = Math.min(r, l / 2) / l; return `${f(p[0] + (q[0] - p[0]) * k)} ${f(p[1] + (q[1] - p[1]) * k)}`; };
+    d += `${i ? 'L' : 'M'}${to(a)}Q${f(p[0])} ${f(p[1])} ${to(b)}`;
+  });
+  return `${d}Z`;
+}
+
+/**
+ * An electron transport chain (src/engine/relay.ts): a wide way up through the membrane with a flap at its top, and
+ * from there a wire down again and along an arm to the O atoms. `open`: how far the flap stands open.
+ */
+export function relayBody(x: number, r: Relay, m: { y0: number; y1: number }, open: number): string {
+  const b = relayBox(x, r.side, m, r.seats.length), [l, w, s] = [legOf(x, r.side), wireOf(x, r.side), r.side];
+  const [far, near] = s > 0 ? [b.x0, b.x1] : [b.x1, b.x0];
+  const line = m.y1 + 34, foot = b.under + 1.5, wall = wallOf(x, s, m);
+  const wires = r.seats.map((_, i) => {
+    const at = seatAt(x, s, m, i).x;
+    return i === 0 ? `M${f(w)} ${f(b.top - 1.5)}V${f(foot)}` : `M${f(at - s * SEAT)} ${f(line)}H${f(at - s * 9)}Q${f(at)} ${f(line)} ${f(at)} ${f(line + 9)}V${f(foot)}`;
+  });
+  const y = flapAt(m), a = rad(8 + 74 * open), long = LEG - 1.5;
+  const leaf = (side: 1 | -1) => `M${f(l - side * LEG)} ${f(y)}l${f(side * long * Math.cos(a))} ${f(-long * Math.sin(a))}`;
+  return `<path class="protein plate" d="${outline([[far, b.top], [near, b.top], [near, b.low], [b.end, b.low], [b.end, b.under], [wall.far, b.under], [wall.far, wall.y], [wall.near, wall.y], [wall.near, b.low], [far, b.low]], 13)}"/>` +
+    `<path class="relay way" d="M${f(l)} ${f(b.top - 1.5)}V${f(b.low + 1.5)}" stroke-width="${2 * LEG}"/>` +
+    wires.map((d) => `<path class="relay way" d="${d}" stroke-width="${WIRE}"/>`).join('') +
+    `<path class="relay flap" d="${leaf(1)}${leaf(-1)}"/>`;
+}
+const rad = (d: number) => (d * Math.PI) / 180;
+
 /** What was left behind at the membrane when a charged particle went through: a −, or a + if that was a −. */
 export const leftBehind = (p: { x: number; y: number }, op: number, plus = false): string =>
   op < 0.02 ? '' : `<g class="left${plus ? ' pos' : ''}" transform="translate(${f(p.x)} ${f(p.y)})" opacity="${op.toFixed(2)}"><circle r="10"/><path d="M-5 0H5${plus ? 'M0 -5V5' : ''}"/></g>`;
+
+/**
+ * A pair of electrons on its way to an O (relay.ts), side by side as they will be there, in a pouch that goes along with
+ * them. `dock`: how near it is to its place; `rest`: how far it is a pair like any other again. (The electrons are written
+ * where they are in the picture, with the name of their pair, so that it can be measured how they go: tools/pairs.cjs.)
+ */
+export const pairOnWay = (name: string, p: { x: number; y: number }, go: number, op: number, dock: number, rest: number): string => {
+  if (op < 0.02 || rest > 0.98) return '';
+  const [a, b, big] = [-3.2 * (1 - dock), 3.2 + 4.3 * dock, 1.24 - 0.24 * rest];
+  const d = `M${f(a)} 0H${f(b)}`;
+  const seen = `opacity="${(op * (1 - rest)).toFixed(2)}"`;
+  const dot = (side: 1 | -1) => `<circle class="pe hot" data-p="${name}" cx="${f(p.x - Math.sin(go) * 3.3 * big * side)}" cy="${f(p.y + Math.cos(go) * 3.3 * big * side)}" r="${f(2.5 * big)}" ${seen}/>`;
+  return `<g class="carrier" transform="translate(${f(p.x)} ${f(p.y)}) rotate(${f((go * 180) / Math.PI)})" ${seen}><path class="pedge hot" d="${d}" stroke-width="16.4"/><path class="pouch hot" d="${d}" stroke-width="13.8"/></g>${dot(-1)}${dot(1)}`;
+};
 
 /** Two electrons on their way through a pump. */
 export const electronPair = (p: { x: number; y: number }, op: number): string =>

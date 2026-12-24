@@ -39,9 +39,10 @@ const SIDES = (process.env.SIDES || 'new').split(',');
         await new Promise((done) => {
           const tick = () => {
             const atoms = {};
-            for (const c of svg.querySelectorAll('circle.atom[data-id]')) atoms[c.dataset.id] = [+c.getAttribute('cx'), +c.getAttribute('cy')];
+            for (const c of svg.querySelectorAll('circle.atom[data-id]')) atoms[c.dataset.id] = [+c.getAttribute('cx'), +c.getAttribute('cy'), +c.getAttribute('r')];
             const marks = [];
-            const push = (kind, el, x, y) => { const a = atoms[el.dataset.a]; if (a) marks.push([kind, el.dataset.a, Math.atan2(y - a[1], x - a[0]) * 180 / Math.PI]); };
+            // (What is behind the disc of its atom is not seen: it goes by there while a bond swings past.)
+            const push = (kind, el, x, y) => { const a = atoms[el.dataset.a]; if (a && !(kind !== 'charge' && Math.hypot(x - a[0], y - a[1]) < a[2])) marks.push([kind, el.dataset.a, Math.atan2(y - a[1], x - a[0]) * 180 / Math.PI]); };
             for (const el of svg.querySelectorAll('.pe[data-a], .lp[data-a]')) push('electron', el, +el.getAttribute('cx'), +el.getAttribute('cy'));
             for (const el of svg.querySelectorAll('.pouch[data-a]')) push('pouch', el, +el.getAttribute('x2'), +el.getAttribute('y2'));
             for (const el of svg.querySelectorAll('.ionq[data-a]')) push('charge', el, +el.getAttribute('x'), +el.getAttribute('y'));

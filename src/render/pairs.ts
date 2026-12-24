@@ -12,7 +12,7 @@
  */
 import { ELECTRONEGATIVITY, METALS as METAL_ELS, element } from '../chem/elements';
 import { electronDomains } from '../chem/geometry';
-import { hopFlight, inTurn, plateSlot, reachOf, reachPairs, snatchPairs, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
+import { bodyGoes, hopFlight, inTurn, plateSlot, reachOf, reachPairs, snatchPairs, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
 import { component, formalCharge, type Atom, type World } from '../engine/world';
 import { add, clamp, dist, fromAngle, lerp, lerpV, norm, perp, scale, smooth, sub, type Vec } from '../util/math';
 
@@ -68,6 +68,44 @@ export interface PairsInput {
   follow?: boolean;
   /** Ions in a solid whose electrons are drawn all the same (awakeIn). */
   awake?: { now: Set<string>; was: Set<string> };
+  /** The scene was compiled with CompileOptions.intact: a pair is one body from start to end (Body). */
+  intact?: boolean;
+}
+
+/**
+ * CompileOptions.intact. A pair as one body: a pouch that stands on the atom that holds it, with two
+ * electrons in it. Everything about it is told by the same few measures whether it is a lone pair or a
+ * strand of a bond, so that on the way from the one to the other each of them goes from its old value to
+ * its new one and nothing of the pair is ever anywhere else than on the way.
+ */
+interface Body {
+  /** Where on its atom the pouch stands: the direction from the atom's centre, and how far from it. */
+  foot: number;
+  far: number;
+  /** The way the pouch points, how long it is, and how wide. */
+  ang: number;
+  long: number;
+  wide: number;
+  /** How far up the pouch the middle of the two electrons is, and the line on which the two lie. */
+  up: number;
+  line: number;
+  /** Radius of an electron. */
+  dot: number;
+  /** A single electron has half a pouch: how far this lies to the side, and the electron along `line`. */
+  aside: number;
+  off: number;
+}
+/** From the line `a` to the line `b` (a line has no front or back) by the shorter way. */
+const lineDelta = (a: number, b: number): number => {
+  const d = angDelta(a, b);
+  return d > Math.PI / 2 ? d - Math.PI : d <= -Math.PI / 2 ? d + Math.PI : d;
+};
+/** How far each measure of a Body has gone from its old value to its new one. */
+interface BodyWay {
+  ang: number;
+  long: number;
+  up: number;
+  line: number;
 }
 
 const f1 = (n: number) => n.toFixed(1);
@@ -161,6 +199,29 @@ export function turnOf(w: World, id: string, pos: Map<string, Vec>): number {
     if (wo && po) return angDelta(angOf(a, wo), angOf(p, po));
   }
   return 0;
+}
+
+/**
+ * CompileOptions.intact. Where the direction `ang` of an atom (by the world's coordinates) is now. A lone pair stays
+ * between the same two bonds: while these swing toward each other or apart, it keeps its share of the room.
+ */
+export function aimOf(w: World, id: string, ang: number, pos: Map<string, Vec>): number {
+  const turn = turnOf(w, id, pos);
+  const [a, p] = [w.atoms.get(id), pos.get(id)];
+  if (!a || !p) return ang + turn;
+  const at: { from: number; off: number }[] = [];
+  for (const o of adjacency(w).get(id) ?? []) {
+    const [wo, po] = [w.atoms.get(o), pos.get(o)];
+    if (!wo || !po) continue;
+    // (Counted from `ang` round the atom.)
+    const from = ((angOf(a, wo) - ang) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+    at.push({ from, off: angDelta(angOf(a, wo) + turn, angOf(p, po)) });
+  }
+  if (at.length < 2) return ang + turn;
+  at.sort((x, y) => x.from - y.from);
+  const [next, last] = [at[0], at[at.length - 1]];
+  const back = 2 * Math.PI - last.from;
+  return ang + turn + (next.off * back + last.off * next.from) / Math.max(1e-6, back + next.from);
 }
 
 /**
@@ -499,6 +560,8 @@ export function awakeIn(tl: Timeline, k: number): { now: Set<string>; was: Set<s
     all = tl.steps.map((s, j) => {
       const out = new Set(grips[j].map((g) => (g.sign < 0 ? g.a : g.b)));
       for (const ar of s.events.length ? [] : [...s.arrows, ...(s.shifts ?? [])]) for (const e of [ar.src, ar.dst]) for (const id of [e?.a, e?.b]) if (id) out.add(id);
+      // (intact: the whole ion, or its other atoms would look as if they had no electrons.)
+      if (tl.intact) for (const id of [...out]) if (s.before.atoms.has(id)) component(s.before, id).forEach((x) => out.add(x));
       return out;
     });
     awakeCache.set(tl, all);
@@ -874,7 +937,11 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const over: string[] = [];
   const byId = new Map(inp.atoms.map((a) => [a.id, a]));
   /** Solvent: drawn plainly (lines, no electrons), whether it is background or a shell around an ion. */
-  const crowd = (id: string) => !!byId.get(id)?.crowd;
+  const crowd = (id: string) => !!byId.get(id)?.crowd && !called(id);
+  /** (intact) A molecule of the background that reacts in this step is one of the scene's own from the beginning of the step. */
+  const called = (id: string) => !!inp.intact && !!step?.before.atoms.get(id)?.crowd && step.after.atoms.get(id)?.crowd === false;
+  /** How far its electrons have come up by now. */
+  const up = (id: string) => (called(id) ? smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1)) : 1);
   const aside = (id: string) => !!inp.aside?.has(id);
   const faint = (id: string) => {
     const a = byId.get(id);
@@ -916,11 +983,28 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const seats = new Map<string, { c: Vec; ang: number }[]>();
   /** Where the electrons are that go from the atom `neg` (or a bond of it) over to `plus` in this step. */
   let seatOfMove = (_neg: string, _plus: string): { c: Vec; ang: number } | null => null;
+  /** (intact) The bonds each atom has at this moment, with how far they are there (0..1). */
+  let bondsNow: (id: string) => { to: string; by: number }[] = (id) => (adjacency(topo).get(id) ?? []).map((to) => ({ to, by: 1 }));
   /** A lone pouch on atom `id` pointing at `ang`. */
   const lone = (id: string, ang: number, n: number, cls: string, op: number, dots = true) => {
     const p = pos.get(id);
     if (!p || n <= 0) return;
     const u = fromAngle(ang);
+    // (intact: where a bond of its atom swings past it, it goes by behind the atom, as in a molecule that turns.)
+    let behind = 0;
+    if (intact) for (const { to, by } of bondsNow(id)) {
+      const q = pos.get(to);
+      if (q) behind = Math.max(behind, by * (1 - smooth(clamp((angDist(ang, angOf(p, q)) - 0.2) / 0.75, 0, 1))));
+    }
+    if (behind > 0.001) {
+      const c = add(p, scale(u, R(id) + lerp(OUT, -W2 / 2 - 2, behind)));
+      pouch(add(p, scale(u, R(id) * 0.4)), c, n >= 2 ? W2 : W1, cls, op, id);
+      if (dots) for (const s of n >= 2 ? [SIDE, -SIDE] : [0]) {
+        const e = add(c, scale(perp(u), s));
+        under.push(`<circle class="pe${cls}" data-a="${id}" cx="${f1(e.x)}" cy="${f1(e.y)}" r="${f1(DOT)}" opacity="${f1(op)}"/>`);
+      }
+      return;
+    }
     const r = R(id);
     const c = add(p, scale(u, r + OUT));
     if (op > 0.3) (seats.get(id) ?? seats.set(id, []).get(id)!).push({ c, ang });
@@ -948,6 +1032,20 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       s = hi > lo ? lerp(lo, hi, shareAt(A, B)) : (lo + hi) / 2;
     }
     return add(add(pa, scale(u, s)), scale(perp(u), o));
+  };
+
+  const intact = !!inp.intact && clear;
+  /**
+   * (intact) On which side of a multiple bond the strand lies that goes (before) or has come (after) in this
+   * step: +1 or -1 along the normal of the bond, seen from the atom whose name comes first. A pair that leaves
+   * goes from the side on which its new place is; one that comes takes the side it comes from. It is decided by
+   * the worlds' own coordinates, so it is the same through the whole step.
+   */
+  const sides = { before: new Map<string, number>(), after: new Map<string, number>() };
+  /** The strands of a bond of `n` pairs, the one that goes or has come last. (intact: as seen from the atom whose name comes first.) */
+  const offsetsOf = (key: string, n: number, w: World): number[] => {
+    const side = (w === step?.before ? sides.before : sides.after).get(key) ?? 1;
+    return strandOffsets(n).map((o) => o * side);
   };
 
   /** One strand (one pair) of the bond a–b, `n` strands wide in all. */
@@ -1045,14 +1143,19 @@ export function drawPairs(inp: PairsInput): PairsOutput {
         plainBond(b.a, b.b, b.order, op);
         continue;
       }
+      if (up(b.a) < 1) {
+        plainBond(b.a, b.b, b.order, op * (1 - up(b.a)));
+        op *= up(b.a);
+      }
       const n = Math.round(b.order);
-      const offs = strandOffsets(n);
+      const [p, q] = intact && b.b < b.a ? [b.b, b.a] : [b.a, b.b];
+      const offs = intact ? offsetsOf(keyOf(p, q), n, w) : strandOffsets(n);
       const hot = hotBond?.get(keyOf(b.a, b.b)) ?? 0;
       offs.forEach((o, i) => {
         // The strands that are about to leave (or have just arrived) are the last ones.
         const isHot = i >= n - hot && hotOp > 0.01;
-        strand(b.a, b.b, o, n, '', op, !inp.simple && !aside(b.a));
-        if (isHot) strand(b.a, b.b, o, n, ' hot', op * hotOp);
+        strand(p, q, o, n, '', op, !inp.simple && !aside(b.a));
+        if (isHot) strand(p, q, o, n, ' hot', op * hotOp);
       });
     }
     for (const a of inp.atoms) {
@@ -1060,7 +1163,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       if (inp.simple || crowd(a.id) || a.lattice || woken <= 0 || aside(a.id)) continue;
       const wa = w.atoms.get(a.id);
       if (!wa) continue;
-      const op = opacity(a.id) * fade(a.id) * woken;
+      const op = opacity(a.id) * fade(a.id) * woken * up(a.id);
       const spin = hotLone ? null : facing(a.id);
       // In a step without electron moves a molecule may still be bent into a new shape (made ready
       // for what comes next). Its lone pairs then turn from their old directions to their new
@@ -1071,8 +1174,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
         continue;
       }
       const turn = spin ?? turnOf(w, a.id, pos);
-      for (const d of domainsOf(spin !== null ? step!.after : w, a.id)) lone(a.id, d.angle + turn, d.n, '', op);
-      for (const h of hotLone?.get(a.id) ?? []) lone(a.id, h.angle + turn, h.n, ' hot', op * hotOp);
+      const aim = (ang: number) => (intact && spin === null ? aimOf(w, a.id, ang, pos) : ang + turn);
+      for (const d of domainsOf(spin !== null ? step!.after : w, a.id)) lone(a.id, aim(d.angle), d.n, '', op);
+      for (const h of hotLone?.get(a.id) ?? []) lone(a.id, aim(h.angle), h.n, ' hot', op * hotOp);
     }
   };
 
@@ -1115,6 +1219,8 @@ export function drawPairs(inp: PairsInput): PairsOutput {
    */
   let gone = win.during ? win.prog : win.post ? 1 : 0;
   const hopped = new Map<string, number>();
+  /** (intact) How far the pair has come that makes the bond between two atoms. */
+  const joined = new Map<string, number>();
   /**
    * The pull between two atoms as taut lines of force from the one to the other. How many there are is
    * how strong it is: it grows with the two charges and as they come near. They are there until the
@@ -1182,7 +1288,13 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const b = w.bonds.get(keyOf(x, y));
     const [px, py, pp] = [pos.get(x), pos.get(y), pos.get(plus)];
     if (!b || !px || !py || !pp) return null;
-    const c = sharePoint(b.a, b.b, strandOffsets(Math.round(b.order)).at(-1) ?? 0);
+    // (intact: of the outer two, the one on the side from which the other comes. It is read from where the step
+    // ends, so that it does not change in the stirring of the molecules.)
+    const outer = strandOffsets(Math.round(b.order)).at(-1) ?? 0;
+    const [p, q] = intact && b.b < b.a ? [b.b, b.a] : [b.a, b.b];
+    const [zp, zq, zz] = [p, q, plus].map((id) => (step?.after ?? w).atoms.get(id));
+    const strandSide = !intact || !zp || !zq || !zz ? 1 : sides.before.get(keyOf(p, q)) ?? (Math.sin(angDelta(angOf(zp, zq), angOf(lerpV(zp, zq, 0.5), zz))) < 0 ? -1 : 1);
+    const c = sharePoint(p, q, outer * strandSide);
     if (!c) return null;
     const out = perp(norm(sub(py, px)));
     const side = out.x * (pp.x - c.x) + out.y * (pp.y - c.y) < 0 ? scale(out, -1) : out;
@@ -1193,17 +1305,19 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const [neg, plus] = g.sign < 0 ? [g.a, g.b] : [g.b, g.a];
       const [pn, pp] = [pos.get(neg), pos.get(plus)];
       if (!pn || !pp) continue;
-      const done = g.ends === 'event' ? gone
+      const own = joined.get(keyOf(g.a, g.b));
+      const done = g.ends === 'event' ? own ?? gone
         : g.ends === 'hop' ? hopped.get(keyOf(g.a, g.b)) ?? gone
         : g.ends === 'solid' && step!.strike != null ? smooth(clamp(((inp.t - step!.strike) * step!.duration) / 0.06, 0, 1)) : 0;
       const since = g.held ? 1 : g.born ? clamp(((inp.t - (step!.strike ?? 1)) * step!.duration) / 0.12, 0, 1) : smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1));
-      const op = since * Math.min(opacity(neg), opacity(plus)) * (1 - done ** 3);
+      const op = since * Math.min(opacity(neg), opacity(plus)) * (own === undefined ? 1 - done ** 3 : 1 - smooth(clamp((done - 0.35) / 0.5, 0, 1)));
       if (op < 0.02) continue;
       const [rn, rp] = [R(neg), R(plus)];
       // Where the electrons are now: the pair that is going over, else the lone pair that faces the other.
       let seat = seatOfMove(neg, plus);
       if (!seat && g.seat) {
-        const want = g.seat.angle + turnOf(g.seat.after ? step!.after : step!.before, neg, pos);
+        const seatWorld = g.seat.after ? step!.after : step!.before;
+        const want = intact ? aimOf(seatWorld, neg, g.seat.angle, pos) : g.seat.angle + turnOf(seatWorld, neg, pos);
         for (const s of seats.get(neg) ?? []) if (!seat || angDist(s.ang, want) < angDist(seat.ang, want)) seat = s;
       } else if (!seat) {
         const w = topo;
@@ -1484,8 +1598,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
 
   const B = step.before;
   const A = step.after;
-  const turnB = (id: string) => turnOf(B, id, pos);
-  const turnA = (id: string) => turnOf(A, id, pos);
+  /** Where a direction of atom `id` is now, that is `ang` in the world before the step, or in the one after it. */
+  const aimB = (id: string, ang: number, at = pos) => (intact ? aimOf(B, id, ang, at) : ang + turnOf(B, id, at));
+  const aimA = (id: string, ang: number, at = pos) => (intact ? aimOf(A, id, ang, at) : ang + turnOf(A, id, at));
 
   // Lone pouches of every atom the arrows touch, before and after, with the electrons the arrows take or bring counted off.
   const touched = new Set<string>();
@@ -1501,11 +1616,13 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     d0.set(id, domainsOf(B, id).map((d) => ({ ...d, left: d.n })));
     d1.set(id, domainsOf(A, id).map((d) => ({ ...d, left: d.n })));
   }
-  const takeFrom = (list: (Dom & { left: number })[] | undefined, want: number, need: number, preferN?: number): (Dom & { left: number }) | null => {
+  const takeFrom = (list: (Dom & { left: number })[] | undefined, want: number, need: number, preferN?: number, shun?: number): (Dom & { left: number }) | null => {
     let cands = (list ?? []).filter((d) => d.left >= need && (preferN === undefined || d.n === preferN));
     if (!cands.length) cands = (list ?? []).filter((d) => d.left >= need);
     if (!cands.length) return null;
-    const best = cands.reduce((b, d) => (angDist(d.angle, want) < angDist(b.angle, want) ? d : b), cands[0]);
+    let best = cands.reduce((b, d) => (angDist(d.angle, want) < angDist(b.angle, want) ? d : b), cands[0]);
+    // (Of two places as near, the one away from what drives the pair out.)
+    if (shun !== undefined) best = cands.filter((d) => angDist(d.angle, want) < angDist(best.angle, want) + 0.25).reduce((b, d) => (angDist(d.angle, shun) > angDist(b.angle, shun) + 0.01 ? d : b), best);
     best.left -= need;
     return best;
   };
@@ -1549,12 +1666,46 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const q = B.atoms.get(other) ?? A.atoms.get(other);
       const want = p && q ? angOf(p, q) : 0;
       // One electron either starts a pouch of its own or completes one that had a single electron.
-      to = takeFrom(d1.get(D.a), want, need, pair ? 2 : 1);
+      let shun: number | undefined;
+      if (intact && S.kind === 'bond') {
+        const comer = bound.find((x) => x !== ar && x.dst!.kind === 'bond' && (x.dst!.a === other || x.dst!.b === other) && x.dst!.a !== D.a && x.dst!.b !== D.a);
+        const from = comer && A.atoms.get(comer.dst!.a === other ? comer.dst!.b! : comer.dst!.a);
+        const at = A.atoms.get(D.a);
+        if (from && at) shun = angOf(at, from);
+      }
+      to = takeFrom(d1.get(D.a), want, need, pair ? 2 : 1, shun);
     }
     const sk = S.kind === 'bond' ? `b:${keyOf(S.a, S.b!)}` : `a:${S.a}:${from?.angle.toFixed(2)}`;
     const dk = D.kind === 'bond' ? `b:${keyOf(D.a, D.b!)}` : `a:${D.a}:${to?.angle.toFixed(2)}`;
     moves.push({ ar, pair, from, to, side0: nextSide(fromCount, sk), side1: nextSide(toCount, dk) });
   }
+
+  if (intact) for (const m of moves) {
+    const [S, D] = [m.ar.src!, m.ar.dst!];
+    /** The side of the bond x–y, by the coordinates of `w`, on which the direction `way` lies. */
+    const sideOf = (w: World, x: string, y: string, way: number | null): number | undefined => {
+      const [p, q] = x < y ? [w.atoms.get(x), w.atoms.get(y)] : [w.atoms.get(y), w.atoms.get(x)];
+      if (!p || !q || way === null) return undefined;
+      const s = Math.sin(angDelta(angOf(p, q), way));
+      return Math.abs(s) < 0.05 ? undefined : Math.sign(s);
+    };
+    const shared = S.kind === 'bond' && D.kind === 'bond' ? [S.a, S.b!].find((x) => x === D.a || x === D.b) : undefined;
+    const wayTo = (w: World, end: ElectronEnd): number | null => {
+      const [h, o] = [w.atoms.get(shared!), w.atoms.get(end.a === shared ? end.b! : end.a)];
+      return h && o ? angOf(h, o) : null;
+    };
+    if (S.kind === 'bond') {
+      const s = D.kind === 'atom' ? sideOf(A, S.a, S.b!, m.to?.angle ?? null) : shared ? sideOf(A, S.a, S.b!, wayTo(A, D)) : undefined;
+      if (s && !sides.before.has(keyOf(S.a, S.b!))) sides.before.set(keyOf(S.a, S.b!), s);
+    }
+    if (D.kind === 'bond') {
+      const s = S.kind !== 'bond' ? sideOf(B, D.a, D.b!, m.from?.angle ?? null) : shared ? sideOf(B, D.a, D.b!, wayTo(B, S)) : undefined;
+      if (s && !sides.after.has(keyOf(D.a, D.b!))) sides.after.set(keyOf(D.a, D.b!), s);
+    }
+  }
+  // (The strands that stay keep their side.)
+  for (const [k, s] of sides.before) if (!sides.after.has(k)) sides.after.set(k, s);
+  for (const [k, s] of sides.after) if (!sides.before.has(k)) sides.before.set(k, s);
 
   // (What does not itself move but changes with the event, such as the strands that stay in a bond
   // whose order changes, changes in the instant too.)
@@ -1574,13 +1725,21 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const snatched = new Map((step.handed ?? []).map((h) => [h.id, h]));
   // (CompileOptions.follow: inside the instant each pair goes when the one before it has set it off.)
   const lastInRow = K && step.chain ? Math.max(0, ...step.chain) : 0;
-  const timing = (ar: ArrowAnim, f: number): { take: number; let: number; thin?: number; charge?: number; spring?: number } => {
-    const lf = lastInRow ? inTurn(f, K!, step.chain![bound.indexOf(ar)] ?? 0, lastInRow) : f;
+  /** The time of one move: that of the event, or its own place in the row. */
+  const clockOf = (ar: ArrowAnim, f: number) => (lastInRow ? inTurn(f, K!, step.chain![bound.indexOf(ar)] ?? 0, lastInRow) : f);
+  /** The atom that is handed from one molecule to another by this move, if any. */
+  const handedBy = (ar: ArrowAnim) => {
     const S = ar.src!;
     const D = ar.dst!;
     const other = S.kind !== 'bond' && D.kind === 'bond' ? (D.a === S.a ? D.b : D.a)
       : S.kind === 'bond' && D.kind === 'atom' ? (S.a === D.a ? S.b : S.a) : undefined;
-    const h = other ? snatched.get(other) : undefined;
+    return other ? snatched.get(other) : undefined;
+  };
+  const timing = (ar: ArrowAnim, f: number): { take: number; let: number; thin?: number; charge?: number; spring?: number } => {
+    const lf = clockOf(ar, f);
+    const S = ar.src!;
+    const D = ar.dst!;
+    const h = handedBy(ar);
     if (h) return h.reach ? reachPairs(lf, reachOf(h.reach)) : snatchPairs(lf);
     // An electron the handed atom keeps (it swings from the old partner to the new one, as when a
     // radical takes an H) goes across with the atom, in the snap: not ahead of it, where it would
@@ -1632,7 +1791,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     if (fl && end === 'src') return fl.from;
     if (fl?.to && end === 'dst') return fl.to;
     if (!dom) return add(p, fromAngle(Math.atan2(m.ar.p0.y - (B.atoms.get(E.a)?.y ?? 0), m.ar.p0.x - (B.atoms.get(E.a)?.x ?? 0)), R(E.a) + OUT));
-    const ang = dom.angle + (end === 'src' ? turnB(E.a) : turnA(E.a));
+    const ang = (end === 'src' ? aimB : aimA)(E.a, dom.angle);
     const c = add(p, fromAngle(ang, R(E.a) + OUT));
     return dom.n >= 2 ? add(c, fromAngle(ang + Math.PI / 2, SIDE * side)) : c;
   };
@@ -1662,7 +1821,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
         }
         if (carried.has(m)) return carried.get(m)!;
         if (win.post) return null;
-        if (S.kind !== 'bond') return m.from && pos.has(neg) ? { c: freeTip(neg, m.from.angle + turnB(neg)), ang: m.from.angle + turnB(neg) } : null;
+        if (S.kind !== 'bond') return m.from && pos.has(neg) ? { c: freeTip(neg, aimB(neg, m.from.angle)), ang: aimB(neg, m.from.angle) } : null;
         return openPair(B, S.a, S.b!, plus);
       }
     }
@@ -1702,8 +1861,8 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   // clear of them through the whole step, so that it does not move when the electrons start or stop.
   const avoid = new Map<string, number[]>();
   for (const m of jumps) {
-    if (m.from) (avoid.get(m.ar.src!.a) ?? avoid.set(m.ar.src!.a, []).get(m.ar.src!.a)!).push(m.from.angle + turnB(m.ar.src!.a));
-    if (m.to) (avoid.get(m.ar.dst!.a) ?? avoid.set(m.ar.dst!.a, []).get(m.ar.dst!.a)!).push(m.to.angle + turnA(m.ar.dst!.a));
+    if (m.from) (avoid.get(m.ar.src!.a) ?? avoid.set(m.ar.src!.a, []).get(m.ar.src!.a)!).push(aimB(m.ar.src!.a, m.from.angle));
+    if (m.to) (avoid.get(m.ar.dst!.a) ?? avoid.set(m.ar.dst!.a, []).get(m.ar.dst!.a)!).push(aimA(m.ar.dst!.a, m.to.angle));
   }
 
   // ---- the charge of each atom at this moment, from where the electrons are in their moves.
@@ -1833,6 +1992,78 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   /** Index of the next electron a move takes out of a bond, and of the next one it puts in (counted from the last). */
   const outNext = new Map<string, number>();
   const inNext = new Map<string, number>();
+  /** (intact) How far each move has gone, measure by measure (timeline.ts, bodyGoes), and how much room it has made or taken. */
+  const ways = new Map<Move, ReturnType<typeof bodyGoes>>();
+  const roomIn = new Map<string, number>();
+  const turnAt = new Map<string, number[]>();
+  if (intact && K) for (const m of moves) {
+    if (isJump(m)) continue;
+    const [S, D] = [m.ar.src!, m.ar.dst!];
+    const how = S.kind !== 'bond' ? 'take' : D.kind === 'atom' ? 'leave' : 'swing';
+    const h = handedBy(m.ar);
+    const w = bodyGoes(how, clockOf(m.ar, win.frac), h?.reach ? reachOf(h.reach) : K, m.pair);
+    ways.set(m, w);
+    if (D.kind === 'bond') joined.set(keyOf(D.a, D.b!), w.charge);
+    for (const [E, room] of [[S, w.room], [D, w.room]] as const) {
+      if (E.kind === 'bond') roomIn.set(keyOf(E.a, E.b!), Math.max(roomIn.get(keyOf(E.a, E.b!)) ?? 0, room));
+      else (turnAt.get(E.a) ?? turnAt.set(E.a, []).get(E.a)!).push(w.ang);
+    }
+  }
+  /** The strand `o` of the bond hold–other as a Body on `hold`. (`o` along the normal seen from the atom whose name comes first; `side`: a single electron.) */
+  const strandBody = (hold: string, other: string, o: number, n: number, side = 0): Body | null => {
+    const [p, q] = [pos.get(hold), pos.get(other)];
+    const c = sharePoint(hold, other, 0, n > 1 && Math.abs(o) > 0.01);
+    if (!p || !q || !c) return null;
+    const own = hold < other ? 1 : -1;
+    const [along, ang] = [inset(hold, o), angOf(p, q)];
+    const flat = n <= 1 || Math.abs(o) < 0.01;
+    const s = sharePoint(hold, other, o, !flat)!;
+    const u = fromAngle(ang);
+    return {
+      foot: ang + Math.atan2(o * own, along), far: Math.hypot(along, o), ang,
+      long: Math.max(1, dist(p, q) - along - inset(other, o)), wide: side && n <= 1 ? WH : strandWidth(n),
+      up: (s.x - p.x) * u.x + (s.y - p.y) * u.y - along, line: flat ? ang + Math.PI / 2 : ang, dot: flat ? DOT : DOT_ALONG,
+      aside: side && n <= 1 ? SIDE * side * own : 0, off: side && n > 1 ? SIDE * side * own : 0,
+    };
+  };
+  /** The lone pair of `id` that points at `ang`, as a Body. (`side`: a single electron, in a pouch of its own if 0.) */
+  const loneBody = (id: string, ang: number, pair: boolean, side = 0): Body => ({
+    foot: ang, far: R(id) - 2, ang, long: OUT + 2, wide: pair ? W2 : side ? WH : W1, up: OUT + 2, line: ang + Math.PI / 2, dot: DOT, aside: SIDE * side, off: 0,
+  });
+  /** A pair on its way from `p` to `q`. `turn`: by how much its two electrons turn, if not simply the shorter way. */
+  const between = (p: Body, q: Body, w: BodyWay, turn = lineDelta(p.line, q.line)): Body => ({
+    foot: angLerp(p.foot, q.foot, w.ang), far: lerp(p.far, q.far, w.ang), ang: angLerp(p.ang, q.ang, w.ang),
+    long: lerp(p.long, q.long, w.long), wide: lerp(p.wide, q.wide, w.long), up: lerp(p.up, q.up, w.up),
+    line: p.line + turn * w.line, dot: lerp(p.dot, q.dot, w.line), aside: lerp(p.aside, q.aside, w.ang), off: lerp(p.off, q.off, w.line),
+  });
+  const drawBody = (hold: string, b: Body, pair: boolean, cls: string, op: number, dots = true): Vec => {
+    const u = fromAngle(b.ang);
+    const at = pos.get(hold)!;
+    const foot = add(add(at, fromAngle(b.foot, b.far)), scale(perp(u), b.aside));
+    let up = b.up;
+    if (pair) {
+      // The two lie clear of the atom's disc, however they are turned: they never go in over it.
+      const free = R(hold) + b.dot + 0.8;
+      const near = Math.min(...[1, -1].map((s) => dist(at, add(add(foot, scale(u, up)), fromAngle(b.line, SIDE * s)))));
+      up += Math.max(0, free - near);
+    }
+    const c = add(foot, scale(u, up));
+    pouch(foot, add(foot, scale(u, Math.max(b.long, up))), b.wide, cls, op);
+    const s = fromAngle(b.line, pair ? SIDE : b.off);
+    if (dots) {
+      electron(add(c, s), cls, op, b.dot);
+      if (pair) electron(sub(c, s), cls, op, b.dot);
+    }
+    return c;
+  };
+
+  if (intact) bondsNow = (id) => {
+    const [was, is] = [adjacency(B).get(id) ?? [], adjacency(A).get(id) ?? []];
+    return [...new Set([...was, ...is])].map((to) => {
+      const by = was.includes(to) && is.includes(to) ? 1 : is.includes(to) ? joined.get(keyOf(id, to)) ?? e : 1 - (roomIn.get(keyOf(id, to)) ?? e);
+      return { to, by };
+    });
+  };
   const keys = new Set([...B.bonds.keys(), ...A.bonds.keys()]);
   for (const k of keys) {
     const bb = B.bonds.get(k);
@@ -1856,13 +2087,33 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const target = 2 * oa - (eIn.get(k) ?? 0);
     const stay = Math.max(0, Math.min(base, target));
     const stable = Math.floor(stay / 2);
-    const offB = strandOffsets(ob);
-    const offA = strandOffsets(oa);
+    const offB = intact ? offsetsOf(k, ob, B) : strandOffsets(ob);
+    const offA = intact ? offsetsOf(k, oa, A) : strandOffsets(oa);
+    if (intact && K) {
+      // The strands that stay move over, and their electrons turn, as far as the pair beside them has made room (or has taken it).
+      const [p, q] = b.a < b.b ? [b.a, b.b] : [b.b, b.a];
+      const room = roomIn.get(k) ?? e;
+      const m = moves.find((x) => !isJump(x) && [x.ar.src!, x.ar.dst!].some((E) => E.kind === 'bond' && keyOf(E.a, E.b!) === k));
+      const goes = !!m && m.ar.src!.kind === 'bond' && keyOf(m.ar.src!.a, m.ar.src!.b!) === k;
+      const side = (goes ? sides.before : sides.after).get(k) ?? 1;
+      // The atom that the pair beside them lets go of first, or takes hold of last: there the room is.
+      const E = m && (goes ? m.ar.src! : m.ar.dst!);
+      const X = m && (goes ? m.ar.dst! : m.ar.src!);
+      const open = E && X ? [E.a, E.b!].find((id) => id !== X.a && id !== X.b) : undefined;
+      for (let i = 0; i < stable; i++) {
+        const [s0, s1] = [strandBody(p, q, offB[i] ?? 0, ob), strandBody(p, q, offA[i] ?? 0, oa)];
+        if (!s0 || !s1) continue;
+        // (Of its two electrons the one at the open end goes into the room.)
+        const lies = Math.abs(lineDelta(s0.line, s1.line)) > 0.1;
+        const turn = lies ? (Math.PI / 2) * side * (open === p ? -1 : 1) * (ob > oa ? 1 : -1) : 0;
+        drawBody(p, between(s0, s1, { ang: room, long: room, up: room, line: room }, turn), true, '', op, !aside(b.a));
+      }
+    }
     const wide = lerp(strandWidth(ob || oa), strandWidth(oa || ob), e);
     const pa = pos.get(b.a)!;
     const pb = pos.get(b.b)!;
     const u = norm(sub(pb, pa));
-    for (let i = 0; i < stable; i++) {
+    for (let i = 0; i < (intact && K ? 0 : stable); i++) {
       const o = lerp(offB[i] ?? 0, offA[i] ?? 0, e);
       const nn = scale(perp(u), o);
       pouch(add(add(pa, scale(u, inset(b.a, o))), nn), add(sub(pb, scale(u, inset(b.b, o))), nn), wide, '', op);
@@ -1882,6 +2133,26 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     for (let i = Math.ceil(stay / 2); i < Math.ceil(base / 2); i++) strand(b.a, b.b, offB[i] ?? 0, ob, ' hot', op * (1 - e));
     for (let i = Math.ceil(stay / 2); i < Math.ceil(target / 2); i++) strand(b.a, b.b, offA[i] ?? 0, oa, ' hot', op * e);
   }
+
+  /** Where the atoms are when the step is over. */
+  let ends: Map<string, Vec> | null = null;
+  const endPos = () => (ends ??= new Map([...A.atoms].map(([id, a]) => [id, { x: a.x, y: a.y }])));
+  /**
+   * (intact) An electron whose partner flies away, or to which a partner comes: in the pouch of two it lies at
+   * the side, alone in the middle, and it moves over as the other goes or comes near.
+   */
+  const partner = (id: string, was: Dom & { left: number }, is: Dom & { left: number }, ang: number, op: number): boolean => {
+    const goes = was.n === 2 && was.left === 1 ? jumps.find((m) => m.from === was) : undefined;
+    const comes = is.n === 2 && is.left === 1 ? jumps.find((m) => m.to === is) : undefined;
+    if (!goes && !comes) return false;
+    const near = (goes ? 1 - smooth(clamp((flight.get(goes) ?? 0) / 0.5, 0, 1)) : 0) + (comes ? smooth(clamp(((flight.get(comes) ?? 0) - 0.5) / 0.5, 0, 1)) : 0);
+    const side = near > 0 ? (goes && (flight.get(goes) ?? 0) < 0.5 ? -goes.side0 : comes ? -comes.side1 : 0) : 0;
+    const u = fromAngle(ang);
+    const c = add(pos.get(id)!, scale(u, R(id) + OUT));
+    pouch(add(pos.get(id)!, scale(u, R(id) - 2)), c, lerp(W1, W2, clamp(near, 0, 1)), '', op, id);
+    electron(add(c, scale(perp(u), SIDE * side * clamp(near, 0, 1))), '', op, DOT, id);
+    return true;
+  };
 
   // Lone pouches. Untouched atoms: as they are. Touched atoms: the pouches that stay turn from
   // their old directions to their new ones while the others leave and arrive.
@@ -1921,13 +2192,21 @@ export function drawPairs(inp: PairsInput): PairsOutput {
         }
         for (let i = 0; i < n; i++) {
           const q = y[(i + bestShift) % n];
-          lone(a.id, angLerp(x[i].angle + turnB(a.id), q.angle + turnA(a.id), eTurn), Math.min(x[i].left, q.left), '', op);
+          // (intact: they are pushed round by the pair that comes, and close up behind the one that goes.)
+          const pushed = turnAt.get(a.id);
+          const u = pushed ? pushed.reduce((sum, v) => sum + v, 0) / pushed.length : eTurn;
+          const [from, to] = [aimB(a.id, x[i].angle), aimA(a.id, q.angle)];
+          // (Which way round is decided where the step ends, or a pair that goes nearly half round would change its mind on the way.)
+          const settled = intact ? angDelta(aimB(a.id, x[i].angle, endPos()), q.angle) : 0;
+          const ang = intact ? from + (settled + angDelta(settled, to - from)) * u : angLerp(from, to, u);
+          if (intact && partner(a.id, x[i], q, ang, op)) continue;
+          lone(a.id, ang, Math.min(x[i].left, q.left), '', op);
         }
       }
     }
     if (!matched) {
-      for (const d of s0) lone(a.id, d.angle + turnB(a.id), d.left, '', op * (1 - e));
-      for (const d of s1) lone(a.id, d.angle + turnA(a.id), d.left, '', op * e);
+      for (const d of s0) lone(a.id, aimB(a.id, d.angle), d.left, '', op * (1 - e));
+      for (const d of s1) lone(a.id, aimA(a.id, d.angle), d.left, '', op * e);
     }
   }
 
@@ -1937,6 +2216,47 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const S = m.ar.src!;
     const D = m.ar.dst!;
     const n = m.pair ? 2 : 1;
+    const went = ways.get(m);
+    if (went) {
+      const hold = S.kind !== 'bond' ? S.a : D.kind === 'atom' ? D.a : [S.a, S.b!].find((x) => x === D.a || x === D.b);
+      if (!hold || !pos.has(hold)) continue;
+      /** Where it is in the world `w`, seen from the atom that holds it all along. */
+      const place = (E: ElectronEnd, dom: Move['from'], w: World, next: Map<string, number>, side: number): Body | null => {
+        if (E.kind !== 'bond') {
+          if (dom) return loneBody(hold, (w === B ? aimB : aimA)(hold, dom.angle), m.pair, !m.pair && dom.n === 2 ? side : 0);
+          const other = S.kind === 'bond' ? (S.a === hold ? S.b! : S.a) : D.a === hold ? D.b! : D.a;
+          return pos.has(other) ? loneBody(hold, angOf(pos.get(hold)!, pos.get(other)!), m.pair) : null;
+        }
+        const k = keyOf(E.a, E.b!);
+        const i = next.get(k) ?? 0;
+        next.set(k, i - n);
+        const orders = Math.round(w.bonds.get(k)?.order ?? 0);
+        const other = E.a === hold ? E.b! : E.a;
+        const s = strandBody(hold, other, offsetsOf(k, orders, w)[Math.floor(i / 2)] ?? 0, orders, m.pair ? 0 : side);
+        // (A bond gives a little and no more: the atom that is torn off does not draw its pair out after it.)
+        const [x, y] = [w.atoms.get(hold), w.atoms.get(other)];
+        if (s && x && y && w === B) {
+          const o = offsetsOf(k, orders, w)[Math.floor(i / 2)] ?? 0;
+          const most = 1.1 * Math.max(1, dist(x, y) - inset(hold, o) - inset(other, o));
+          if (s.long > most) [s.up, s.long] = [(s.up * most) / s.long, most];
+        }
+        return s;
+      };
+      const [p, q] = [place(S, m.from, B, outNext, m.side0), place(D, m.to, A, inNext, m.side1)];
+      if (!p || !q) continue;
+      if (S.kind === 'bond' && D.kind === 'atom') p.wide *= timing(m.ar, win.frac).thin ?? 1;
+      const now = between(p, q, went);
+      // On its way round its atom it keeps close to it, so that it does not sweep through what is beside it.
+      const round = smooth(clamp((Math.abs(angDelta(p.ang, q.ang)) - 0.5) / 0.9, 0, 1)) * went.close;
+      const [long, up] = [Math.min(now.long, OUT + 2), Math.min(now.up, OUT + 2)];
+      [now.long, now.up] = [lerp(now.long, long, round), lerp(now.up, up, round)];
+      // It comes to its place with a swing, and rings there.
+      const ring = clamp(angDelta(p.ang, q.ang), -1.2, 1.2) * went.ring;
+      now.ang += ring;
+      now.foot += ring;
+      carried.set(m, { c: drawBody(hold, now, m.pair, ' hot', opacity(hold)), ang: now.ang });
+      continue;
+    }
     const kS = S.kind === 'bond' ? keyOf(S.a, S.b!) : '';
     const kD = D.kind === 'bond' ? keyOf(D.a, D.b!) : '';
     const nS = Math.round(B.bonds.get(kS)?.order ?? 0);
@@ -1977,7 +2297,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       hold = S.a;
       const other = D.a === S.a ? D.b! : D.a;
       if (!pos.has(hold) || !pos.has(other)) continue;
-      const a0 = m.from.angle + turnB(hold);
+      const a0 = aimB(hold, m.from.angle);
       tip0 = freeTip(hold, a0);
       c0 = tip0;
       if (!m.pair && m.from.n === 2) {
@@ -2010,7 +2330,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
         lat0 = scale(across(hold, other), SIDE * m.side0);
         w0 = WH;
       }
-      const ang = m.to ? angLerp(angOf(pos.get(hold)!, pos.get(other)!), m.to.angle + turnA(hold), g) : angOf(pos.get(hold)!, pos.get(other)!);
+      const ang = m.to ? angLerp(angOf(pos.get(hold)!, pos.get(other)!), aimA(hold, m.to.angle), g) : angOf(pos.get(hold)!, pos.get(other)!);
       tip1 = freeTip(hold, ang);
       c1 = tip1;
       if (!m.pair && m.to && m.to.n === 2) {
@@ -2088,11 +2408,11 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const u = flight.get(m) ?? 0;
     // The pouch an electron waits in or has landed in, when no other electron keeps it drawn.
     if (m.from && m.from.left === 0 && waiting.has(m.from) && !B.atoms.get(m.ar.src!.a)?.lattice) {
-      lone(m.ar.src!.a, m.from.angle + turnB(m.ar.src!.a), waiting.get(m.from)!, ' hot', opacity(m.ar.src!.a), false);
+      lone(m.ar.src!.a, aimB(m.ar.src!.a, m.from.angle), waiting.get(m.from)!, ' hot', opacity(m.ar.src!.a), false);
       waiting.delete(m.from);
     }
     if (m.to && m.to.left === 0 && landed.has(m.to) && !A.atoms.get(m.ar.dst!.a)?.lattice) {
-      lone(m.ar.dst!.a, m.to.angle + turnA(m.ar.dst!.a), landed.get(m.to)!, ' hot', opacity(m.ar.dst!.a), false);
+      lone(m.ar.dst!.a, aimA(m.ar.dst!.a, m.to.angle), landed.get(m.to)!, ' hot', opacity(m.ar.dst!.a), false);
       landed.delete(m.to);
     }
     if (u > 0.01) trail(m, u, 0.7);

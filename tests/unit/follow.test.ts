@@ -13,7 +13,7 @@ import { EXAMPLES } from '../../src/tutorial/examples';
  * has come apart is apart.
  */
 const load = (src: string): Timeline => {
-  const r = compile(src, { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true });
+  const r = compile(src, { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true, intact: true });
   expect(r.errors).toEqual([]);
   return r.timeline!;
 };

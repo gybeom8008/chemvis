@@ -8,6 +8,7 @@ import { CHAPTERS, sceneOf } from '../tutorial/chapters';
 import { EXAMPLES } from '../tutorial/examples';
 import { prettyText } from '../chem/format';
 import { icon } from '../ui/icons';
+import { passed } from '../engine/timeline';
 import { Stage } from './stage';
 import { PAIRS_LAW, pairsKeyRows, type Palette } from '../ui/pairs-key';
 
@@ -99,6 +100,7 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="atonce">한순간에 바뀌던 움직임</option>
           <option value="noweight">무게가 없던 움직임</option>
           <option value="pairs">전자쌍, 원소마다 색</option>
           <option value="lines">선과 굽은 화살표</option>
@@ -106,7 +108,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>가닥이 전자에서 +인 곳으로 이어지고, 반응하는 순간은 느리게 보임</small>
+        <figcaption>검토할 방식 <small>전자쌍이 결합을 놓고 돌아서 자리 잡는 과정이 끊기지 않고 이어짐</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -130,18 +132,19 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (everything of a reaction at once, at its own speed), or an older way.
+// Left: the state just before the change under review (the instant shown slowly, but its pairs not yet whole on their way), or an older way.
 const setLeft = (v: string) => {
-  const which = v === 'lines' || v === 'pairs' || v === 'noweight' ? v : 'prev';
+  const which = v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
-  oldStage.look = which === 'prev' || which === 'noweight' ? 'clear' : 'color';
-  oldStage.weight = which === 'prev';
-  oldStage.grip = which === 'prev';
-  oldStage.follow = false;
+  oldStage.look = which === 'prev' || which === 'atonce' || which === 'noweight' ? 'clear' : 'color';
+  oldStage.weight = which === 'prev' || which === 'atonce';
+  oldStage.grip = which === 'prev' || which === 'atonce';
+  oldStage.follow = which === 'prev';
+  oldStage.intact = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. The pull starts at the electrons, its lines count the charge, and the instant is shown slowly (docs/plan/depiction.md 2.13).
+// Right: under review. A pair is one body from start to end: it draws back, lets go, swings round and settles (docs/plan/depiction.md 2.14).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 
@@ -248,6 +251,13 @@ document.addEventListener('keydown', (e) => {
     for (const s of newStage.tl?.steps[k]?.slow ?? []) for (let i = 0; i <= 16; i++) at.push(s.from + ((s.to - s.from) * i) / 16);
     return at.sort((p, q) => p - q);
   },
+  // The moment of step k after `seconds` of watching it (its time does not run evenly), left and right.
+  seen: (k: number, seconds: number) => both.map((s) => {
+    const step = s.tl?.steps[k];
+    let t = 0;
+    for (let i = 0; step && i < Math.round(seconds * 120); i++) t = passed(step, t, 1 / 120);
+    return Math.min(1, t);
+  }),
   // Any script, not only the scenes on the buttons.
   script: (src: string) => both.forEach((s) => s.load(src)),
 };

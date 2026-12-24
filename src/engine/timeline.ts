@@ -236,8 +236,38 @@ export function inTurn(f: number, k: Reach, rank: number, last: number): number 
   return k.snap + (k.hit - k.snap) * clamp(y * (1 + last * NEXT_AT) - rank * NEXT_AT, 0, 1);
 }
 
+/**
+ * CompileOptions.intact. A pair that changes its place, as one body, over its own time `f` (inTurn). What it
+ * does follows from what it is held by:
+ *  - 'leave' (a shared pair that is left with one atom): the two electrons draw back toward the atom that keeps
+ *    them, the end they have gone from lets go of the other atom, and the pair, held at one end only, swings
+ *    round to its new place and rings there;
+ *  - 'take' (a lone pair that takes hold of an atom): the same the other way round. It leans toward the
+ *    atom and holds; in the instant it turns to it and lies down between the two;
+ *  - 'swing' (a shared pair that keeps one atom and changes the other): the one and then the other.
+ * `ang`: how far it has turned; `long`: how far its end has gone; `up`: its electrons along it; `line`: how far
+ * the two electrons have turned about each other; `room`: how much room it has made for the pairs beside it
+ * (or has taken from them); `close`: how close it keeps to its atom; `ring`: the last trembling, as part of the
+ * turn; `charge`: how far it has changed hands.
+ */
+export function bodyGoes(how: 'leave' | 'take' | 'swing', f: number, k: Reach, pair = true): { ang: number; long: number; up: number; line: number; room: number; close: number; ring: number; charge: number } {
+  const x = clamp((f - k.snap) / (k.hit - k.snap), 0, 1);
+  const z = clamp((f - k.hit) / (1 - k.hit), 0, 1);
+  const part = (a: number, b: number) => smooth(clamp((x - a) / (b - a), 0, 1));
+  const charge = part(0, 1);
+  const ring = 0.1 * Math.exp(-5 * z) * Math.sin(13 * z) * (1 - z);
+  if (how === 'leave') return { up: part(0, 0.55), long: part(0.12, 0.66), ang: part(0.2, 1), line: part(0.2, 1), room: part(0.16, 0.8), close: 0, ring, charge };
+  const r = clamp((f - k.start) / (k.snap - k.start), 0, 1);
+  const lean = 1 - Math.pow(1 - r, 2.5);
+  const with_ = (by: number, u: number) => by * lean + (1 - by) * u;
+  if (how === 'take') return { up: with_(k.reachTo, part(0.05, 1)), long: with_(k.reachTo, part(0, 0.9)), ang: with_(k.reachTo, part(0, 0.8)), line: part(0, 0.85), room: part(0, 0.8), close: 0, ring: 0, charge };
+  return { up: part(0.1, 0.9), long: part(0.1, 0.9), ang: with_(pair ? 0.05 : 0, part(0.12, 0.88)), line: part(0.12, 0.88), room: part(0.14, 0.8), close: part(0, 0.36) * (1 - part(0.64, 1)), ring: 0, charge };
+}
+
 /** How long (s) the crossing of one pair is shown to take, and how much a leap of a single electron. */
 export const SEEN = 0.42;
+/** CompileOptions.intact: long enough to see a pair let go, turn and come to rest. */
+export const SEEN_WHOLE = 0.62;
 /** The part of a step over which its time slows down before an instant, and picks up again after it. */
 const EASE_IN = 0.012, EASE_OUT = 0.003;
 
@@ -415,4 +445,6 @@ export interface Timeline {
   warnings: Diag[];
   /** Compiled with CompileOptions.follow: drawn by the same rules. */
   follow?: boolean;
+  /** Compiled with CompileOptions.intact: a pair is drawn as one body from start to end. */
+  intact?: boolean;
 }

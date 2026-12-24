@@ -49,6 +49,8 @@ export class Stage {
   grip = true;
   /** The reaction can be followed by eye (CompileOptions.follow). Off: as it was before that. */
   follow = true;
+  /** A pair is one body from start to end (CompileOptions.intact). Off: as it was before that. */
+  intact = true;
   /** How far (s) the time of the scene has fallen behind the clock on the wall. */
   private lag = 0;
   /** Which colour means which charge (glow look). */
@@ -86,6 +88,7 @@ export class Stage {
       weight: pairs && this.look === 'clear' && this.weight,
       grip: this.grip,
       follow: pairs && this.look === 'clear' && this.follow,
+      intact: pairs && this.look === 'clear' && this.intact,
     });
     if (res.timeline) {
       this.src = src;

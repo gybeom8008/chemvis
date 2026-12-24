@@ -36,7 +36,7 @@ import {
 import { Rng } from '../util/rng';
 import { flung, jostled, reader, wagged, weightOf, yielded, type Disc, type Knock } from './body';
 import type { ArrowAnim, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
-import { HOP_WAIT, NEXT_AT, SEEN, SNATCH, bubbleRise, chainOf, hopProgress, inTurn, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
+import { HOP_WAIT, NEXT_AT, SEEN, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, hopProgress, inTurn, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
   sameFormula,
   allComponents,
@@ -311,6 +311,12 @@ export interface CompileOptions {
    *    them, in as many lines as the charges are large (pairs.ts, gripsOf).
    */
   follow?: boolean;
+  /**
+   * With `follow`: a pair is one body from start to end (pairs.ts, Body). Its two electrons are never
+   * anywhere but on their way: where a pair leaves a double bond they draw back, the end lets go and the pair
+   * swings round, while the pair that stays moves over and turns into the room. The instant is shown a little longer.
+   */
+  intact?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -363,6 +369,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.weight = ctx.clack && !!opts.weight;
   ctx.grip = ctx.weight && opts.grip !== false;
   ctx.follow = ctx.grip && !!opts.follow;
+  ctx.intact = ctx.follow && !!opts.intact;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -426,7 +433,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
 
   if (ctx.errors.length) return { timeline: null, errors: ctx.errors, warnings: ctx.warnings };
   return {
-    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}) },
+    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}) },
     errors: [],
     warnings: ctx.warnings,
   };
@@ -565,6 +572,8 @@ class Ctx {
   grip = false;
   /** See CompileOptions.follow. */
   follow = false;
+  /** See CompileOptions.intact. */
+  intact = false;
   /** Where something that wanders is knocked on in this step (body.ts): the water nearest behind it does it. */
   knocks: Knock[] = [];
   /** The first moment in this step at which something that was drawn is where it was drawn to. */
@@ -5576,12 +5585,61 @@ class Ctx {
     }
   }
 
+  /**
+   * CompileOptions.intact. The atoms on one atom that cannot be told apart (its H) end each at the place
+   * nearest to where it is when the reaction happens: the one that has just come stays on the side it came
+   * from, and the others make room. (Which of them is where makes no difference to the molecule.)
+   */
+  nearestPlaces(before: World, start: Map<string, Vec>): { id: string; on: string }[] {
+    const moved: { id: string; on: string }[] = [];
+    const turning = new Set([...this.waterTurns.map((x) => x.hydrogen), ...this.dockTurns.flatMap((d) => d.ids)]);
+    for (const P of this.w.atoms.values()) {
+      if (P.crowd || P.lattice || !before.atoms.has(P.id) || !this.touched.has(P.id)) continue;
+      const now = neighbors(this.w, P.id).map((n) => n.id);
+      const come = now.find((x) => !getBond(before, P.id, x) && before.atoms.has(x) && neighbors(this.w, x).length === 1);
+      if (!come) continue;
+      const same = this.equals(come, P.id).filter((x) => before.atoms.has(x));
+      if (same.length < 2 || same.length > 4 || same.some((x) => turning.has(x))) continue;
+      const at = (x: string) => start.get(x) ?? before.atoms.get(x)!;
+      // How far the molecule itself has turned meanwhile, by what else is bonded to P.
+      const rest = now.find((x) => !same.includes(x) && !!getBond(before, P.id, x));
+      const turn = rest ? signedAng(angleOf(sub(at(rest), at(P.id))), angleOf(sub(this.w.atoms.get(rest)!, P))) : 0;
+      const from = same.map((x) => angleOf(sub(at(x), at(P.id))) + turn);
+      const places = same.map((x) => ({ x: this.w.atoms.get(x)!.x, y: this.w.atoms.get(x)!.y }));
+      let best = { cost: Infinity, order: [] as number[] };
+      const go = (order: number[], cost: number) => {
+        if (cost >= best.cost - 1e-6) return;
+        if (order.length === same.length) best = { cost, order };
+        else places.forEach((p, i) => order.includes(i) || go([...order, i], cost + signedAng(from[order.length], angleOf(sub(p, P))) ** 2));
+      };
+      go([], 0);
+      same.forEach((x, i) => Object.assign(this.w.atoms.get(x)!, places[best.order[i]]));
+      for (const x of same) if (x !== come) moved.push({ id: x, on: P.id });
+    }
+    return moved;
+  }
+
   /** 접근 경로 뒤에 반응을 잇는다. H 전달과 완성된 물 이동은 서로 다른 구간이다. */
   tightMotion(before: World, start: Map<string, Vec>): void {
     const A = this.A;
     if (A.phase) {
       A.phase.c0 = Math.max(A.phase.c0, A.phase.b1);
       if (this.drift.length) A.phase.c1 = Math.max(A.phase.c0 + 0.12, 0.70);
+    }
+    let aside: { id: string; on: string }[] = [];
+    if (this.intact && A.phase) {
+      aside = this.nearestPlaces(before, start);
+      // An atom that is left alone keeps what it got of its last bond on the side where that bond was.
+      for (const id of this.touched) {
+        const [was, is] = [before.atoms.get(id), this.w.atoms.get(id)];
+        const old = was ? neighbors(before, id).map((n) => n.id) : [];
+        if (!was || !is || is.crowd || is.lattice || METALS.has(is.el) || old.length !== 1 || neighbors(this.w, id).length || is.lp + is.rad === 0) continue;
+        const at = (x: string) => start.get(x) ?? before.atoms.get(x)!;
+        // (Two that share out a pair one by one: each electron on its own side of the line between them, or they would lie on each other.)
+        const split = is.rad > was.rad ? A.arrows.find((ar) => ar.kind === 'single' && ar.src?.kind === 'bond' && [ar.src.a, ar.src.b].includes(id) && [ar.src.a, ar.src.b].includes(old[0]) && ar.dst?.kind === 'atom') : undefined;
+        const aside = split ? 0.32 * (split.dst!.a === [id, old[0]].sort()[0] ? 1 : -1) : 0;
+        this.turnElectrons(id, angleOf(sub(at(old[0]), at(id))) + aside, is.rad > was.rad);
+      }
     }
     const handed = new Map<string, string>();
     if (A.phase) for (const id of before.atoms.keys()) {
@@ -5701,6 +5759,22 @@ class Ctx {
       }
     }
     this.dockTurns = [];
+    // (An atom that makes room goes round the atom it is bonded to, at the length of its bond, not straight across.)
+    for (const { id, on } of aside) {
+      const tr = A.tracks.get(id);
+      if (!tr) continue;
+      const at = (t: number) => (A.tracks.has(on) ? trackPos(A.tracks.get(on)!, t) : this.w.atoms.get(on)!);
+      const [r0, r1] = [dist(start.get(id)!, start.get(on)!), dist(this.w.atoms.get(id)!, this.w.atoms.get(on)!)];
+      const [p, q] = [start.get(id)!, this.w.atoms.get(id)!];
+      const way = Math.max(1e-6, dist(p, q));
+      A.tracks.set(id, tr.map((k) => {
+        if (k.t < A.phase!.b0 || k.t >= 1) return k;
+        const c = at(k.t);
+        const off = sub(k, c);
+        const far = Math.hypot(off.x, off.y);
+        return far < 1 ? k : { ...k, ...add(c, scale(off, lerp(r0, r1, clamp(dist(p, k) / way, 0, 1)) / far)) };
+      }));
+    }
     // 상대 원자 경로가 완성된 뒤 전달한다. 앞선 경로가 있어도 빠뜨리지 않는다.
     const jolts: { ids: string[]; at: () => Vec; dir: Vec; hit: number; amp: number; springy: boolean }[] = [];
     const placeAt = (id: string, t: number) => () => (A.tracks.has(id) ? trackPos(A.tracks.get(id)!, t) : this.w.atoms.get(id)!);
@@ -5868,7 +5942,7 @@ class Ctx {
         const turnOf = ((b1 - b0) * 0.8) / Math.max(1, ...per.values());
         const at = A.strikes.filter((s, i, all) => i === 0 || s - all[i - 1] > 1e-6);
         A.slow = at.map((to) => ({ from: to - turnOf * (1 - HOP_WAIT), to, seconds: SEEN }));
-      } else if (event) A.slow = [{ from: b0 + (b1 - b0) * this.reachBy.snap, to: b0 + (b1 - b0) * this.reachBy.hit, seconds: SEEN * (1 + lastInRow * NEXT_AT) }];
+      } else if (event) A.slow = [{ from: b0 + (b1 - b0) * this.reachBy.snap, to: b0 + (b1 - b0) * this.reachBy.hit, seconds: (this.intact ? SEEN_WHOLE : SEEN) * (1 + lastInRow * NEXT_AT) }];
     }
     if (this.weight) {
       // The more heat the reaction gives off, the harder everything is knocked.

@@ -51,6 +51,8 @@ export class Stage {
   follow = true;
   /** A pair is one body from start to end (CompileOptions.intact). Off: as it was before that. */
   intact = true;
+  /** How a pull is told: by the sucked pouch of the electrons, or by lines from the one to the other (DrawOptions.pull). */
+  pull: 'pouch' | 'lines' = 'pouch';
   /** How far (s) the time of the scene has fallen behind the clock on the wall. */
   private lag = 0;
   /** Which colour means which charge (glow look). */
@@ -106,14 +108,14 @@ export class Stage {
     // (Where the time of the scene runs slowly, so does the stirring of the molecules.)
     this.lag += dt * (1 - this.player.pace);
     if (!this.tl) return;
-    this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: this.motion ? clock - this.lag : 0, motion: this.motion, dt: this.motion ? dt * this.player.pace : 0, style: this.style, look: this.look, palette: this.palette, grip: this.grip });
+    this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: this.motion ? clock - this.lag : 0, motion: this.motion, dt: this.motion ? dt * this.player.pace : 0, style: this.style, look: this.look, palette: this.palette, grip: this.grip, pull: this.pull });
     this.onFrame?.();
   }
 
   /** Draw one moment and hold it. */
   still(k: number, t: number): void {
     this.player.seek(k, t);
-    if (this.tl) this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: 0, motion: false, style: this.style, look: this.look, palette: this.palette, grip: this.grip });
+    if (this.tl) this.view.draw(this.player.k, this.player.t, { lens: this.lens, clock: 0, motion: false, style: this.style, look: this.look, palette: this.palette, grip: this.grip, pull: this.pull });
     this.onFrame?.();
   }
 

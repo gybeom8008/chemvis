@@ -26,7 +26,7 @@ const drawer = (tl: Timeline) => {
   const view = new StageView(svg);
   view.setTimeline(tl);
   return (k: number, t: number) => {
-    view.draw(k, t, { lens, clock: 0, motion: false, style: 'pairs', look: 'clear', grip: true });
+    view.draw(k, t, { lens, clock: 0, motion: false, style: 'pairs', look: 'clear', grip: true, pull: 'lines' });
     return parts['.dyn'].innerHTML;
   };
 };

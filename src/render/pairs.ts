@@ -15,6 +15,7 @@ import { electronDomains } from '../chem/geometry';
 import { bodyGoes, hopFlight, inTurn, plateSlot, reachOf, reachPairs, snatchPairs, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
 import { component, formalCharge, type Atom, type World } from '../engine/world';
 import { add, clamp, dist, fromAngle, lerp, lerpV, norm, perp, scale, smooth, sub, type Vec } from '../util/math';
+import { GIVE_UP, pullAt, pulledPouch, tinted } from './pouch';
 
 export interface PairWin {
   pre: boolean;
@@ -70,6 +71,10 @@ export interface PairsInput {
   awake?: { now: Set<string>; was: Set<string> };
   /** The scene was compiled with CompileOptions.intact: a pair is one body from start to end (Body). */
   intact?: boolean;
+  /** What attracts is told by the pouch of the electrons alone, which is sucked toward the other atom (pouch.ts). Needs `follow`. */
+  sucked?: boolean;
+  /** Seconds, for what runs while nothing else changes (the speed lines of a pull). */
+  clock?: number;
 }
 
 /**
@@ -100,6 +105,28 @@ const lineDelta = (a: number, b: number): number => {
   const d = angDelta(a, b);
   return d > Math.PI / 2 ? d - Math.PI : d <= -Math.PI / 2 ? d + Math.PI : d;
 };
+/** A pouch as it has been drawn, and its electrons: where in the drawing they are, so that a pull can change them. */
+interface Drawn {
+  foot: Vec;
+  end: Vec;
+  w: number;
+  cls: string;
+  op: number;
+  edge: number;
+  fill: number;
+  dots: { at: number; p: Vec; cls: string; op: number; r: number; of: string; by?: number }[];
+}
+/** Electrons that may be drawn to another atom: their middle, the way they point, and their pouch (`bulge`: a strand, out of whose side they come). */
+interface Seat {
+  c: Vec;
+  ang: number;
+  body?: Drawn;
+  /** How many electrons it is (a lone pair: 2). */
+  n?: number;
+  bulge?: boolean;
+  /** How much of the pull shows in this way (1 unless said otherwise). */
+  share?: number;
+}
 /** How far each measure of a Body has gone from its old value to its new one. */
 interface BodyWay {
   ang: number;
@@ -411,7 +438,7 @@ export interface Grip {
   /** How many lines it is drawn with (CompileOptions.follow). By the size of the two charges alone: it does not change as they move. */
   lines: number;
   /** The lone pair (or electron) it starts from: its direction in the world before or after the step. None: from the atom's edge. */
-  seat: { after: boolean; angle: number } | null;
+  seat: { after: boolean; angle: number; n: number } | null;
   /** On which side of the line, seen along it from − to +, there is room for the small sign at each end. */
   room: { neg: 1 | -1; pos: 1 | -1 };
 }
@@ -442,7 +469,7 @@ function seated(w: World, neg: string, pos: string, after: boolean): Pick<Grip, 
     return Math.abs(x - y) > 2 ? (x > y ? 1 : -1) : a.y < b.y ? 1 : -1;
   };
   return {
-    seat: best ? { after, angle: best.angle } : null,
+    seat: best ? { after, angle: best.angle, n: best.n } : null,
     room: {
       neg: side((s) => (best ? besideSeat(root, best.angle, s) : besideRim(n, rn, want, s))),
       pos: side((s) => besideRim(p, rp, angOf(p, root), s)),
@@ -499,7 +526,7 @@ export function gripsOf(tl: Timeline): Grip[][] {
         if (!tl.follow) return;
         // (Of two that pull very unequally only the weaker one's electron goes anywhere: Na's to Cl, not Cl's to Na.)
         const drawnTo = (n: Atom, o: Atom) => n.rad > 0 && en(w, n.id) - en(w, o.id) < 1.5;
-        for (const [n, o] of [[x, y], [y, x]]) if (drawnTo(n, o)) now.set(`${n.id}>${o.id}`, {
+        for (const [n, o] of [[x, y], [y, x]]) if (drawnTo(n, o) && !now.has(`${n.id}>${o.id}`)) now.set(`${n.id}>${o.id}`, {
           a: n.id, b: o.id, sign: -1, markA: false, markB: false, held, force: 0.67, lines: drawnTo(o, n) ? 1 : 2,
           ...seat(n.id, o.id, -1, !held && s.tracks.size > 0 && !stirred.has(a) && !stirred.has(b)),
           ends: hop ? 'hop' : stirred.has(a) || stirred.has(b) ? 'event' : null,
@@ -960,35 +987,40 @@ export function drawPairs(inp: PairsInput): PairsOutput {
 
   // `of`: the atom a lone pouch and its electrons belong to (written into the drawing so that
   // tools can follow them from frame to frame).
-  const pouch = (p: Vec, q: Vec, w: number, cls: string, op: number, of = '') => {
-    if (op <= 0.01) return;
+  const pouch = (p: Vec, q: Vec, w: number, cls: string, op: number, of = ''): Drawn | undefined => {
+    if (op <= 0.01) return undefined;
     const at = `x1="${f1(p.x)}" y1="${f1(p.y)}" x2="${f1(q.x)}" y2="${f1(q.y)}"`;
     if (clear) edges.push(`<line class="pedge${cls}" ${at} stroke-width="${f1(w + 2.6)}" opacity="${op.toFixed(2)}"/>`);
     under.push(`<line class="pouch${cls}"${of ? ` data-a="${of}"` : ''} ${at} stroke-width="${f1(w)}" opacity="${clear ? op.toFixed(2) : f1(op)}"/>`);
+    return { foot: p, end: q, w, cls, op, edge: edges.length - 1, fill: under.length - 1, dots: [] };
   };
-  const electron = (p: Vec, cls: string, op: number, r = DOT, of = '') => {
-    if (op > 0.01) over.push(`<circle class="pe${cls}"${of ? ` data-a="${of}"` : ''} cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(r)}" opacity="${f1(op)}"/>`);
+  const electron = (p: Vec, cls: string, op: number, r = DOT, of = '', on?: Drawn) => {
+    if (op <= 0.01) return;
+    over.push(`<circle class="pe${cls}"${of ? ` data-a="${of}"` : ''} cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(r)}" opacity="${f1(op)}"/>`);
+    on?.dots.push({ at: over.length - 1, p, cls, op, r, of });
   };
   /** The electrons of a pouch whose electrons are centred on c, the pouch lying along unit vector u. */
-  const electrons = (c: Vec, u: Vec, n: number, across: boolean, cls: string, op: number, of = '') => {
+  const electrons = (c: Vec, u: Vec, n: number, across: boolean, cls: string, op: number, of = '', on?: Drawn) => {
     if (n >= 2) {
       const s = scale(across ? perp(u) : u, SIDE);
       const r = clear && !across ? DOT_ALONG : DOT;
-      electron(add(c, s), cls, op, r, of);
-      electron(sub(c, s), cls, op, r, of);
-    } else if (n === 1) electron(c, cls, op, DOT, of);
+      electron(add(c, s), cls, op, r, of, on);
+      electron(sub(c, s), cls, op, r, of, on);
+    } else if (n === 1) electron(c, cls, op, DOT, of, on);
   };
 
   /** Where lone electrons have been drawn, for each atom: their middle and the way they point. */
-  const seats = new Map<string, { c: Vec; ang: number }[]>();
+  const seats = new Map<string, Seat[]>();
+  /** The strands of each bond as they have been drawn, with how far off its line they lie (as seen from the atom whose name comes first). */
+  const strands = new Map<string, { o: number; c: Vec; ang: number; body: Drawn }[]>();
   /** Where the electrons are that go from the atom `neg` (or a bond of it) over to `plus` in this step. */
-  let seatOfMove = (_neg: string, _plus: string): { c: Vec; ang: number } | null => null;
+  let seatOfMove = (_neg: string, _plus: string): Seat | null => null;
   /** (intact) The bonds each atom has at this moment, with how far they are there (0..1). */
   let bondsNow: (id: string) => { to: string; by: number }[] = (id) => (adjacency(topo).get(id) ?? []).map((to) => ({ to, by: 1 }));
   /** A lone pouch on atom `id` pointing at `ang`. */
-  const lone = (id: string, ang: number, n: number, cls: string, op: number, dots = true) => {
+  const lone = (id: string, ang: number, n: number, cls: string, op: number, dots = true): Drawn | undefined => {
     const p = pos.get(id);
-    if (!p || n <= 0) return;
+    if (!p || n <= 0) return undefined;
     const u = fromAngle(ang);
     // (intact: where a bond of its atom swings past it, it goes by behind the atom, as in a molecule that turns.)
     let behind = 0;
@@ -1003,13 +1035,14 @@ export function drawPairs(inp: PairsInput): PairsOutput {
         const e = add(c, scale(perp(u), s));
         under.push(`<circle class="pe${cls}" data-a="${id}" cx="${f1(e.x)}" cy="${f1(e.y)}" r="${f1(DOT)}" opacity="${f1(op)}"/>`);
       }
-      return;
+      return undefined;
     }
     const r = R(id);
     const c = add(p, scale(u, r + OUT));
-    if (op > 0.3) (seats.get(id) ?? seats.set(id, []).get(id)!).push({ c, ang });
-    pouch(add(p, scale(u, r - 2)), c, n >= 2 ? W2 : W1, cls, op, id);
-    if (dots) electrons(c, u, n, true, cls, op, id);
+    const body = pouch(add(p, scale(u, r - 2)), c, n >= 2 ? W2 : W1, cls, op, id);
+    if (op > 0.3) (seats.get(id) ?? seats.set(id, []).get(id)!).push({ c, ang, body, n });
+    if (dots) electrons(c, u, n, true, cls, op, id, body);
+    return body;
   };
 
   /** Where the electrons of strand `o` of the bond a–b sit. */
@@ -1055,9 +1088,10 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     if (!pa || !pb) return;
     const u = norm(sub(pb, pa));
     const nn = scale(perp(u), o);
-    pouch(add(add(pa, scale(u, inset(a, o))), nn), add(sub(pb, scale(u, inset(b, o))), nn), strandWidth(n), cls, op);
+    const body = pouch(add(add(pa, scale(u, inset(a, o))), nn), add(sub(pb, scale(u, inset(b, o))), nn), strandWidth(n), cls, op);
     const c = sharePoint(a, b, o);
-    if (dots && c) electrons(c, u, 2, n <= 1 || (clear && Math.abs(o) < 0.01), cls, op);
+    if (dots && c) electrons(c, u, 2, n <= 1 || (clear && Math.abs(o) < 0.01), cls, op, '', body);
+    if (c && body) (strands.get(keyOf(a, b)) ?? strands.set(keyOf(a, b), []).get(keyOf(a, b))!).push({ o: a < b ? o : -o, c, ang: Math.atan2(u.y, u.x), body });
   };
 
   const plainBond = (a: string, b: string, order: number, op0: number) => {
@@ -1284,7 +1318,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
    * them: they grow short, and are gone when it has arrived.
    */
   /** The pair of the bond x–y that lies open to what comes: the last of the strands of a double or triple bond (the one that goes over). */
-  const openPair = (w: World, x: string, y: string, plus: string): { c: Vec; ang: number } | null => {
+  const openPair = (w: World, x: string, y: string, plus: string): Seat | null => {
     const b = w.bonds.get(keyOf(x, y));
     const [px, py, pp] = [pos.get(x), pos.get(y), pos.get(plus)];
     if (!b || !px || !py || !pp) return null;
@@ -1298,7 +1332,62 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     if (!c) return null;
     const out = perp(norm(sub(py, px)));
     const side = out.x * (pp.x - c.x) + out.y * (pp.y - c.y) < 0 ? scale(out, -1) : out;
-    return { c, ang: Math.atan2(side.y, side.x) };
+    const mine = strands.get(keyOf(x, y))?.reduce((m, s) => (dist(s.c, c) < dist(m.c, c) ? s : m));
+    return { c, ang: Math.atan2(side.y, side.x), body: mine?.body, bulge: true };
+  };
+  /** (Sucked) The pouches that are drawn on in this moment, each by the one that draws it most. */
+  const suckedBy = new Map<Drawn | string, { gap: number; f: number; tint: number; lines: number; seat: Seat | null; neg: string; plus: string }>();
+  const suck = () => {
+    for (const { f, tint, lines, seat, neg, plus } of suckedBy.values()) {
+      if (f < 0.01) continue;
+      const [pn, to] = [pos.get(neg)!, pos.get(plus)!];
+      const pull = { f, lines, to, rim: R(plus), clock: inp.clock ?? 0, id: `${inp.uid ?? 'p'}-suck${pullCount++}`, tint: seat?.body?.cls.includes('hot') ? 1 : tint, cls: '', op: 1 };
+      const body = seat?.body;
+      // (Its electrons are on their way: there is nothing left to be drawn on.)
+      if (seat && !body && !step!.before.atoms.get(neg)?.lattice && !packed.has(neg)) continue;
+      if (!seat || !body) {
+        // (No electrons are drawn on it: what it holds bulges out of its edge.)
+        const ang = angOf(pn, to);
+        const s = pulledPouch({ foot: add(pn, fromAngle(ang, R(neg) - 3)), ang, long: 1, wide: 14, up: 3, bulge: true }, { ...pull, op: Math.min(1, f * 2) });
+        edges.push(s.edge);
+        under.push(s.fill, s.lines);
+        continue;
+      }
+      const u = fromAngle(seat.ang);
+      // (A pair that is about to go is drawn twice, the second time in the colour of what moves: both are drawn on.)
+      const twins = seat.bulge ? [...strands.values()].flat().filter((s) => s.body !== body && dist(s.c, seat.c) < 0.5) : (seats.get(neg) ?? []).filter((s) => s.body && s.body !== body && angDist(s.ang, seat.ang) < 0.02);
+      if (seat.bulge) {
+        // Out of the side of the strand, from its middle line; the strand itself takes on the colour.
+        const s = pulledPouch({ foot: seat.c, ang: seat.ang, long: 2.5, wide: 15.5, up: 0, bulge: true }, { ...pull, op: body.op });
+        for (const b of [body, ...twins.map((x) => x.body!)]) {
+          if (!b.cls.includes('hot')) {
+            edges[b.edge] = edges[b.edge].replace('<line ', `<line style="stroke:${tinted('pouch-edge', pull.tint)}" `);
+            under[b.fill] = under[b.fill].replace('<line ', `<line style="stroke:${tinted('pouch', pull.tint)}" `);
+          }
+          shift(b, scale(u, 2.6 * f));
+        }
+        edges.push(s.edge);
+        under.push(s.fill, s.lines);
+        continue;
+      }
+      for (const b of [body, ...twins.map((x) => x.body!)]) {
+        const s = pulledPouch({ foot: b.foot, ang: seat.ang, long: dist(b.foot, b.end), wide: b.w, up: clamp((seat.c.x - b.foot.x) * u.x + (seat.c.y - b.foot.y) * u.y, 0, 200) }, { ...pull, id: `${pull.id}${b === body ? '' : 't'}`, tint: b.cls.includes('hot') ? 1 : tint, cls: b.cls, op: b.op });
+        edges[b.edge] = s.edge;
+        under[b.fill] = s.fill + s.lines;
+        shift(b, s.up);
+      }
+    }
+  };
+  /** The electrons of a pouch that has been drawn, moved by `d`. */
+  const shift = (body: Drawn, d: Vec) => {
+    for (const e of body.dots) over[e.at] = `<circle class="pe${e.cls}"${e.of ? ` data-a="${e.of}"` : ''} cx="${f1(e.p.x + d.x * (e.by ?? 1))}" cy="${f1(e.p.y + d.y * (e.by ?? 1))}" r="${f1(e.r)}" opacity="${f1(e.op)}"/>`;
+  };
+  /** How much of a pull is there yet: it comes up as the step begins, or when what draws has come to be. */
+  const sinceOf = (g: Grip) => (g.held ? 1 : g.born ? clamp(((inp.t - (step!.strike ?? 1)) * step!.duration) / 0.12, 0, 1) : smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1)));
+  /** (Sucked) How far the electrons at `c` on the atom `neg`, that point along `ang`, are drawn on toward `plus`. */
+  const drawnOn = (neg: string, plus: string, c: Vec, ang: number): Vec => {
+    const g = inp.sucked ? inp.grips?.find((x) => (x.sign < 0 ? x.a === neg && x.b === plus : x.b === neg && x.a === plus)) : undefined;
+    return g?.seat ? fromAngle(ang, GIVE_UP * sinceOf(g) * pullAt(dist(c, pos.get(plus)!) - R(plus), g.force)) : { x: 0, y: 0 };
   };
   const bonds = (list: Grip[]) => {
     for (const g of list) {
@@ -1309,7 +1398,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const done = g.ends === 'event' ? own ?? gone
         : g.ends === 'hop' ? hopped.get(keyOf(g.a, g.b)) ?? gone
         : g.ends === 'solid' && step!.strike != null ? smooth(clamp(((inp.t - step!.strike) * step!.duration) / 0.06, 0, 1)) : 0;
-      const since = g.held ? 1 : g.born ? clamp(((inp.t - (step!.strike ?? 1)) * step!.duration) / 0.12, 0, 1) : smooth(clamp((inp.t * step!.duration) / 0.3, 0, 1));
+      const since = sinceOf(g);
       const op = since * Math.min(opacity(neg), opacity(plus)) * (own === undefined ? 1 - done ** 3 : 1 - smooth(clamp((done - 0.35) / 0.5, 0, 1)));
       if (op < 0.02) continue;
       const [rn, rp] = [R(neg), R(plus)];
@@ -1317,14 +1406,25 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       let seat = seatOfMove(neg, plus);
       if (!seat && g.seat) {
         const seatWorld = g.seat.after ? step!.after : step!.before;
-        const want = intact ? aimOf(seatWorld, neg, g.seat.angle, pos) : g.seat.angle + turnOf(seatWorld, neg, pos);
-        for (const s of seats.get(neg) ?? []) if (!seat || angDist(s.ang, want) < angDist(seat.ang, want)) seat = s;
+        // (An atom without bonds that turns to face the other: it is the same electrons that draw, all along.)
+        const spin = inp.sucked && g.seat.after ? facing(neg) ?? 0 : 0;
+        const want = (intact ? aimOf(seatWorld, neg, g.seat.angle, pos) : g.seat.angle + turnOf(seatWorld, neg, pos)) + spin;
+        const mine = seats.get(neg) ?? [];
+        for (const s of inp.sucked && mine.some((x) => x.n === g.seat!.n) ? mine.filter((x) => x.n === g.seat!.n) : mine) if (!seat || angDist(s.ang, want) < angDist(seat.ang, want)) seat = s;
       } else if (!seat) {
         const w = topo;
         const other = (adjacency(w).get(neg) ?? []).find((o) => (w.bonds.get(keyOf(o, neg))?.order ?? 0) >= 2);
         if (other) seat = openPair(w, neg, other, plus);
       }
       const from = seat?.c ?? add(pn, scale(norm(sub(pp, pn)), rn));
+      if (inp.sucked) {
+        // (While its electrons go over, the pouch goes along with them and closes as it arrives.)
+        const f = since * Math.min(opacity(neg), opacity(plus)) * (own === undefined ? 1 - done ** 3 : 1 - smooth(clamp((done - 0.25) / 0.6, 0, 1)));
+        const gap = dist(from, pp) - rp;
+        const old = suckedBy.get(seat?.body ?? neg);
+        if (!old || old.gap > gap) suckedBy.set(seat?.body ?? neg, { gap, f: f * pullAt(gap, g.force) * (seat?.share ?? 1), tint: f, lines: g.lines + 1, seat, neg, plus });
+        continue;
+      }
       const u = norm(sub(from, pp));
       // (Out of the electrons the way they point; if they point away from it, no further round than this.)
       const straight = angOf(from, pp);
@@ -1356,7 +1456,10 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     }
   };
   const pulls = () => {
-    if (inp.grips) return grips(inp.grips);
+    if (inp.grips) {
+      grips(inp.grips);
+      return suck();
+    }
     if (!step?.pulls?.length) return;
     const adj = adjacency(topo);
     const en = (id: string) => ELECTRONEGATIVITY[topo.atoms.get(id)?.el ?? ''] ?? 2.2;
@@ -1809,19 +1912,37 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     });
   }
   /** (During the change) where the pair of each move is drawn. */
-  const carried = new Map<Move, { c: Vec; ang: number }>();
+  const carried = new Map<Move, Seat>();
   seatOfMove = (neg, plus) => {
     const joins = (E: ElectronEnd) => E.kind === 'bond' && (E.a === neg || E.b === neg) && (E.a === plus || E.b === plus);
     for (const m of moves) {
       const [S, D] = [m.ar.src!, m.ar.dst!];
       if (isJump(m) ? S.a === neg && D.a === plus && (flight.get(m) ?? 0) < 0.5 : joins(D) && !joins(S)) {
         if (isJump(m)) {
+          // (Sucked: the pouch it waits in.)
+          const waits = inp.sucked && m.from ? seats.get(neg)?.find((s) => angDist(s.ang, aimB(neg, m.from!.angle)) < 0.05) : undefined;
+          if (waits) return waits;
           const c = site(m, 'src');
           return c ? { c, ang: angOf(pos.get(neg)!, c) } : null;
         }
-        if (carried.has(m)) return carried.get(m)!;
+        if (carried.has(m)) {
+          // (The pair of a double bond comes out of the side of its strand; once it has let go it is a pouch like any other.)
+          const w = ways.get(m);
+          if (!w || S.kind !== 'bond' || !inp.sucked) return carried.get(m)!;
+          const c = carried.get(m)!;
+          const [near, far] = [1 - smooth(clamp(w.ang / 0.3, 0, 1)), smooth(clamp((w.ang - 0.3) / 0.3, 0, 1))];
+          if (near <= 0) return { ...c, share: far };
+          const [a, b, to] = [pos.get(S.a)!, pos.get(S.b!)!, pos.get(plus)!];
+          const out = perp(norm(sub(b, a)));
+          const side = out.x * (to.x - c.c.x) + out.y * (to.y - c.c.y) < 0 ? scale(out, -1) : out;
+          return { c: c.c, ang: Math.atan2(side.y, side.x), body: c.body, bulge: true, share: near };
+        }
         if (win.post) return null;
-        if (S.kind !== 'bond') return m.from && pos.has(neg) ? { c: freeTip(neg, aimB(neg, m.from.angle)), ang: aimB(neg, m.from.angle) } : null;
+        if (S.kind !== 'bond') {
+          if (!m.from || !pos.has(neg)) return null;
+          const ang = aimB(neg, m.from.angle);
+          return seats.get(neg)?.find((s) => angDist(s.ang, ang) < 0.02) ?? { c: freeTip(neg, ang), ang };
+        }
         return openPair(B, S.a, S.b!, plus);
       }
     }
@@ -2036,7 +2157,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     long: lerp(p.long, q.long, w.long), wide: lerp(p.wide, q.wide, w.long), up: lerp(p.up, q.up, w.up),
     line: p.line + turn * w.line, dot: lerp(p.dot, q.dot, w.line), aside: lerp(p.aside, q.aside, w.ang), off: lerp(p.off, q.off, w.line),
   });
-  const drawBody = (hold: string, b: Body, pair: boolean, cls: string, op: number, dots = true): Vec => {
+  const drawBody = (hold: string, b: Body, pair: boolean, cls: string, op: number, dots = true): Seat => {
     const u = fromAngle(b.ang);
     const at = pos.get(hold)!;
     const foot = add(add(at, fromAngle(b.foot, b.far)), scale(perp(u), b.aside));
@@ -2048,13 +2169,13 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       up += Math.max(0, free - near);
     }
     const c = add(foot, scale(u, up));
-    pouch(foot, add(foot, scale(u, Math.max(b.long, up))), b.wide, cls, op);
+    const body = pouch(foot, add(foot, scale(u, Math.max(b.long, up))), b.wide, cls, op);
     const s = fromAngle(b.line, pair ? SIDE : b.off);
     if (dots) {
-      electron(add(c, s), cls, op, b.dot);
-      if (pair) electron(sub(c, s), cls, op, b.dot);
+      electron(add(c, s), cls, op, b.dot, '', body);
+      if (pair) electron(sub(c, s), cls, op, b.dot, '', body);
     }
-    return c;
+    return { c, ang: b.ang, body };
   };
 
   if (intact) bondsNow = (id) => {
@@ -2149,8 +2270,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const side = near > 0 ? (goes && (flight.get(goes) ?? 0) < 0.5 ? -goes.side0 : comes ? -comes.side1 : 0) : 0;
     const u = fromAngle(ang);
     const c = add(pos.get(id)!, scale(u, R(id) + OUT));
-    pouch(add(pos.get(id)!, scale(u, R(id) - 2)), c, lerp(W1, W2, clamp(near, 0, 1)), '', op, id);
-    electron(add(c, scale(perp(u), SIDE * side * clamp(near, 0, 1))), '', op, DOT, id);
+    const body = pouch(add(pos.get(id)!, scale(u, R(id) - 2)), c, lerp(W1, W2, clamp(near, 0, 1)), '', op, id);
+    if (op > 0.3) (seats.get(id) ?? seats.set(id, []).get(id)!).push({ c, ang, body, n: near > 0.5 ? 2 : 1 });
+    electron(add(c, scale(perp(u), SIDE * side * clamp(near, 0, 1))), '', op, DOT, id, body);
     return true;
   };
 
@@ -2254,7 +2376,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const ring = clamp(angDelta(p.ang, q.ang), -1.2, 1.2) * went.ring;
       now.ang += ring;
       now.foot += ring;
-      carried.set(m, { c: drawBody(hold, now, m.pair, ' hot', opacity(hold)), ang: now.ang });
+      carried.set(m, drawBody(hold, now, m.pair, ' hot', opacity(hold)));
       continue;
     }
     const kS = S.kind === 'bond' ? keyOf(S.a, S.b!) : '';
@@ -2417,7 +2539,13 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     }
     if (u > 0.01) trail(m, u, 0.7);
     const flying = u > 0.01 && u < 0.999;
-    electron(at(u), flying ? ' hot fly' : ' hot', 1, flying ? FLY * inp.eScale : DOT);
+    let c = at(u);
+    // (It leaves from where the pull has drawn it to, and comes to where the new one holds it.)
+    const [S, D] = [m.ar.src!.a, m.ar.dst!.a];
+    const [out, home] = [1 - smooth(clamp(u / 0.3, 0, 1)), smooth(clamp((u - 0.7) / 0.3, 0, 1))];
+    if (m.from && out > 0) c = add(c, scale(drawnOn(S, D, at(0), aimB(S, m.from.angle)), out));
+    if (m.to && home > 0) c = add(c, scale(drawnOn(D, S, at(1), aimA(D, m.to.angle)), home));
+    electron(c, flying ? ' hot fly' : ' hot', 1, flying ? FLY * inp.eScale : DOT);
   }
 
   return finish({ under, over, charges, avoid, now: chargeNow(), turn: e });

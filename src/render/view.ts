@@ -78,6 +78,12 @@ export interface DrawOptions {
    * then only while one comes to the other, as it was before (depiction.md 2.12).
    */
   grip?: boolean;
+  /**
+   * How such a pull is told. 'pouch': by the pouch of the electrons alone, which is sucked toward the other atom, with
+   * speed lines along it (pouch.ts, depiction.md 2.15). 'lines': as lines of force from the one to the other
+   * (2.12, 2.13). 'pouch' unless said otherwise, for scenes compiled with CompileOptions.follow.
+   */
+  pull?: 'pouch' | 'lines';
 }
 
 export type Look = 'color' | 'glow' | 'cause' | 'tangible' | 'reach' | 'snap' | 'meet' | 'force' | 'clear';
@@ -552,7 +558,7 @@ export class StageView {
     // colour. Where the solvent itself is the subject (evaporation, ice), it keeps its colours.
     const quiet = tl.steps.some((s) => s.arrows.length > 0 || !!s.shifts?.length) ? 'quiet' : 'plain';
     if (this.svg.dataset.crowd !== quiet) this.svg.dataset.crowd = quiet;
-    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
+    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, sucked: !!tl.follow && opt.pull !== 'lines', clock: opt.motion ? opt.clock : 0, ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
     if (clear && step) {
       // Heat first, then wakes: both lie under the molecules, which stay in sight at the very moment they change.
       if (opt.heat !== false) out.push(heatUnder(step, t, this.uid));

@@ -51,9 +51,19 @@ const side = process.env.SIDE || 'new';
             const pouches = [...svg.querySelectorAll('line.pouch')]
               .map((l) => ({ a: { x: +l.getAttribute('x1'), y: +l.getAttribute('y1') }, b: { x: +l.getAttribute('x2'), y: +l.getAttribute('y2') }, hot: l.classList.contains('hot'), op: +(l.getAttribute('opacity') ?? 1) }))
               .filter((p) => p.op > 0.25);
+            // A pouch that is sucked toward another atom (src/render/pouch.ts) is an outline: from the middle of its foot to the middle of its end.
+            for (const l of svg.querySelectorAll('path.pouch.sucked')) {
+              const pts = l.getAttribute('d').slice(1, -1).split('L').map((q) => q.split(' ').map(Number));
+              const mid = (i, j) => ({ x: (pts[i][0] + pts[j][0]) / 2, y: (pts[i][1] + pts[j][1]) / 2 });
+              const n = pts.length;
+              const op = +(l.getAttribute('opacity') ?? 1);
+              if (op > 0.25) pouches.push({ a: mid(0, n - 1), b: mid(n / 2 - 1, n / 2), hot: l.classList.contains('hot'), op, sucked: true });
+            }
             for (const p of pouches) {
               p.len = Math.hypot(p.b.x - p.a.x, p.b.y - p.a.y);
               p.own = atoms.filter((at) => Math.hypot(at.x - p.a.x, at.y - p.a.y) <= at.r + 3 || Math.hypot(at.x - p.b.x, at.y - p.b.y) <= at.r + 3).map((at) => at.id);
+              // (Out of the side of a double bond: it belongs to the two atoms of that bond.)
+              if (p.sucked && p.own.length === 0) p.own = [...atoms].sort((u, v) => Math.hypot(u.x - p.a.x, u.y - p.a.y) - Math.hypot(v.x - p.a.x, v.y - p.a.y)).slice(0, 2).map((at) => at.id);
             }
             pouches.forEach((p, pi) => {
               if (p.len > LONG) out.push({ k, t, kind: 'long', what: `${p.own.join('~') || '?'} ${p.len.toFixed(0)}` });

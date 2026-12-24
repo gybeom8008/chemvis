@@ -789,3 +789,7 @@ svg[data-skin='clear'] .etrail {
 .lg-mark .lg-tip {
   fill: #6d7486;
 }
+/* The speed lines of a pouch that is sucked toward another atom (pouch.ts). */
+.speed {
+  fill: var(--pouch-hot-edge);
+}

@@ -2527,6 +2527,13 @@ class Ctx {
     return true;
   }
 
+  /** (intact) An ion that draws another to it, with nothing bonded to it, turns a pair to face it. */
+  facePulled(cation: string, anion: string): void {
+    this.A.pulls = [...(this.A.pulls ?? []), { a: cation, b: anion }];
+    const [c, a] = [this.w.atoms.get(cation)!, this.w.atoms.get(anion)!];
+    if (this.intact && !neighbors(this.w, anion).length && !a.lattice) this.turnElectrons(anion, angleOf(sub(c, a)));
+  }
+
   /** The electrons of a lone atom turn until those that are nearest to it (its `single` one, if that is what will find a partner there) face the direction `to`. */
   turnElectrons(id: string, to: number, single = false): void {
     const at = this.w.atoms.get(id)!;
@@ -4027,7 +4034,7 @@ class Ctx {
     lattice.forEach((id) => this.causalMotion.add(id));
     this.focusMol(cat);
     this.focusMol(an);
-    this.A.pulls = [...(this.A.pulls ?? []), { a: anchorOf(this.w, cat), b: anchorOf(this.w, an) }];
+    this.facePulled(anchorOf(this.w, cat), anchorOf(this.w, an));
   }
 
   /** 물을 붙인 채 접근하고, 접촉 직전에 물을 밀어낸 다음 한 쌍으로 자리 잡는다. */
@@ -4075,7 +4082,7 @@ class Ctx {
     lattice.forEach((id) => this.causalMotion.add(id));
     this.focusMol(cat);
     this.focusMol(an);
-    this.A.pulls = [...(this.A.pulls ?? []), { a: anchorOf(this.w, cat), b: anchorOf(this.w, an) }];
+    this.facePulled(anchorOf(this.w, cat), anchorOf(this.w, an));
   }
 
   /** precipitate Ag+ Cl- x3 [onto s] : dissolved ions shed their water and lock into a solid lattice. */

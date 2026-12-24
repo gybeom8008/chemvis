@@ -100,6 +100,7 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="jumping">전자쌍이 순간에 바뀌던 움직임</option>
           <option value="atonce">한순간에 바뀌던 움직임</option>
           <option value="noweight">무게가 없던 움직임</option>
           <option value="pairs">전자쌍, 원소마다 색</option>
@@ -108,7 +109,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>전자쌍이 결합을 놓고 돌아서 자리 잡는 과정이 끊기지 않고 이어짐</small>
+        <figcaption>검토할 방식 <small>잇는 선 없이, 전자쌍을 감싼 주머니가 끌리는 쪽으로 빨려 나감</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -131,20 +132,22 @@ app.innerHTML = `
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(s) as T;
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
+oldStage.pull = 'lines';
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (the instant shown slowly, but its pairs not yet whole on their way), or an older way.
+// Left: the state just before the change under review (a pull as lines from the one to the other), or an older way.
 const setLeft = (v: string) => {
-  const which = v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' ? v : 'prev';
+  const which = v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
-  oldStage.look = which === 'prev' || which === 'atonce' || which === 'noweight' ? 'clear' : 'color';
-  oldStage.weight = which === 'prev' || which === 'atonce';
-  oldStage.grip = which === 'prev' || which === 'atonce';
-  oldStage.follow = which === 'prev';
-  oldStage.intact = false;
+  // (Each older way is without what came after it.)
+  const age = ['prev', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
+  oldStage.look = age <= 3 ? 'clear' : 'color';
+  oldStage.weight = oldStage.grip = age <= 2;
+  oldStage.follow = age <= 1;
+  oldStage.intact = age <= 0;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. A pair is one body from start to end: it draws back, lets go, swings round and settles (docs/plan/depiction.md 2.14).
+// Right: under review. A pull is told by the pouch of the electrons alone, which is sucked toward the other atom (docs/plan/depiction.md 2.15).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

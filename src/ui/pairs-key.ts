@@ -4,6 +4,8 @@
  * `data-skin='clear'`), so that a mark looks the same here as on the stage. Shared by the app's
  * legend and the compare page.
  */
+import { pulledPouch } from '../render/pouch';
+
 export type Palette = 'red-positive' | 'red-negative';
 
 let serial = 0;
@@ -42,11 +44,10 @@ const SHARED = (p: Palette) => mark(p, 66, () => pair(16, 50, 20, 13) + atom(16,
 const DOUBLE = (p: Palette) => mark(p, 66, () => strand(16, 50, 12.6) + strand(16, 50, 27.4) + atom(16, 20, 11.5, 'C') + atom(50, 20, 11.5, 'C'));
 const HOT = (p: Palette) => mark(p, 50, () => pair(20, 35, 20, 13, true, 34) + atom(16, 20, 12, 'O', 0));
 const FORCE = (p: Palette) =>
-  mark(p, 66, (id) =>
-    `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="25" y1="0" x2="50" y2="0"><stop offset="0" stop-color="var(--q-neg)"/><stop offset="1" stop-color="var(--q-pos)"/></linearGradient></defs>` +
-    pair(14, 25, 20, 11, false, 24.5) +
-    [-1, 1].map((o) => `<path class="pull line" style="stroke:url(#${id})" d="M26 ${20 + o * 3}C34 ${20 + o * 8} 41 ${20 + o * 7} 49 ${20 + o * 2.5}" stroke-width="1.7" opacity="0.85"/>`).join('') +
-    atom(11, 20, 9.5, 'O', -45) + atom(55, 20, 8.5, 'H', 45));
+  mark(p, 66, (id) => {
+    const s = pulledPouch({ foot: { x: 20, y: 20 }, ang: 0, long: 6.5, wide: 13, up: 6 }, { f: 1, lines: 5, to: { x: 56, y: 20 }, rim: 8.5, clock: 0.2, id, cls: '', tint: 1, op: 1 });
+    return s.edge + s.fill + s.lines + [-3.3, 3.3].map((o) => `<circle class="pe hot" cx="${f(26 + s.up.x)}" cy="${f(20 + o)}" r="2.5"/>`).join('') + atom(12, 20, 10.5, 'O', -45) + atom(56, 20, 8.5, 'H', 45);
+  });
 /** Heat at the moment of a reaction: a white flash and a wave going out (given off), a pale blue one closing in (taken in). */
 const HEAT = (out: boolean, p: Palette) => {
   const tip = (x: number, d: number) => `<path class="lg-tip" d="M${x} 20 l${-4 * d} -3.5 v7 z"/>`;
@@ -65,7 +66,7 @@ export function pairsKeyRows(palette: Palette, heat = true): [string, string][] 
     [SHARED(palette), '두 원자가 함께 가진 전자쌍(결합)'],
     [DOUBLE(palette), '이중 결합(전자쌍 두 개)'],
     [HOT(palette), '지금 옮겨 가는 전자쌍'],
-    [FORCE(palette), '전자(−)와 +가 서로 끌어당기는 힘. 전하가 클수록 가닥이 많아요'],
+    [FORCE(palette), '전자쌍이 +인 원자에 끌리는 모습. 전하가 클수록 안쪽 선이 많고, 가까울수록 길어져요'],
   ];
   if (heat) rows.push([HEAT(true, palette), '열이 나올 때: 하얗게 번쩍이고 물결이 퍼져요'], [HEAT(false, palette), '열을 흡수할 때: 푸른 물결이 모여들어요']);
   return rows;

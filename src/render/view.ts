@@ -5,7 +5,7 @@
 import { prettyFormula, prettyText } from '../chem/format';
 import { METALS, bondLength, element, writtenOn, writtenSize } from '../chem/elements';
 import { electronDomains, lonePairAngles } from '../chem/geometry';
-import { bubbleRise, plateSlot, rateAt, reachOf, reachPairs, tallyBox, trackAt, type ArrowAnim, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
+import { bubbleRise, plateSlot, rateAt, seenTime, reachOf, reachPairs, tallyBox, trackAt, type ArrowAnim, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
 import { allComponents, component, formalCharge, oxidationState, type Atom, type Lens, type World } from '../engine/world';
 import { inRegion } from '../stage/stages';
 import {
@@ -330,12 +330,13 @@ export class StageView {
     if (near && step?.slow?.length) {
       const close = this.fitToElement(near), s = step.duration;
       if (close.w < 0.78 * to.w) {
-        const there = step.slow[0].from - 0.3 / s, back = step.slow.at(-1)!.to + 0.45 / s;
+        // (Back out with what the reaction throws off, before that is out of the picture.)
+        const there = step.slow[0].from - 0.3 / s, back = step.slow.at(-1)!.to + (this.tl!.magnet ? 0.12 : 0.45) / s;
         const go0 = there - 0.8 / s;
         // (No time between the two moves of the camera: then it goes there at once.)
         const direct = go0 < settled;
         const a = direct ? smooth(clamp(t / Math.max(0.02, Math.min(settled, there)), 0, 1)) : smooth(clamp((t - go0) / (there - go0), 0, 1));
-        const b = smooth(clamp((t - back) / Math.max(0.02, Math.min(1.1 / s, 1 - back)), 0, 1));
+        const b = smooth(clamp((t - back) / Math.max(0.02, Math.min((this.tl!.magnet ? 0.8 : 1.1) / s, 1 - back)), 0, 1));
         this.cam = b > 0 ? go(close, to, b) : go(direct ? from : this.cam, close, a);
       }
     }
@@ -652,11 +653,11 @@ export class StageView {
     // colour. Where the solvent itself is the subject (evaporation, ice), it keeps its colours.
     const quiet = tl.steps.some((s) => s.arrows.length > 0 || !!s.shifts?.length) ? 'quiet' : 'plain';
     if (this.svg.dataset.crowd !== quiet) this.svg.dataset.crowd = quiet;
-    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, solo: !!tl.solo, flow: !!tl.flow, whole: !!tl.whole, sucked: !!tl.follow && opt.pull !== 'lines', ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
+    const pairs = opt.style === 'pairs' ? drawPairs({ step, win, topo, after, atoms, pos, isCrowd, opacity, eScale, t, electrodes: tl.stage.electrodes, simple: this.collective, aside: bystanders(tl), cause, law: tangible ? 'firm' : 'count', uid: this.uid, clear, ...(clear && this.gripping && step ? { grips: gripsOf(tl)[k], follow: !!tl.follow, intact: !!tl.intact, solo: !!tl.solo, flow: !!tl.flow, whole: !!tl.whole, magnet: !!tl.magnet, sucked: !!tl.follow && opt.pull !== 'lines', ...(tl.follow ? { awake: awakeIn(tl, k) } : {}) } : {}) }) : null;
     if (clear && step) {
       // Heat first, then wakes: both lie under the molecules, which stay in sight at the very moment they change.
       if (opt.heat !== false) out.push(heatUnder(step, t, this.uid));
-      out.push(...wakes(step, t, atoms, opacity, !!tl.follow));
+      out.push(...wakes(step, t, atoms, opacity, !!tl.follow, !!tl.magnet));
     }
     if (pairs) out.push(...drawSolids(step?.before ?? topo, step ? after : topo, pos, !step ? 1 : pre ? 0 : during ? prog : 1, (n) => !!tl.stage.electrodes?.[n]));
     // Charge as light: under the atoms and their electrons, so that it reads as something the
@@ -2473,9 +2474,14 @@ function shove(h: Heat, p: Vec, step: StepAnim, t: number): Vec | null {
  * across in a frame or two; its wake is what shows where it came from. Slow motion leaves none.
  */
 const WAKE = { life: 0.34, step: 0.02, slow: 210, fast: 900 };
-function wakes(step: StepAnim, t: number, atoms: Atom[], opacity: (id: string) => number, follow = false): string[] {
+const seenIn = new WeakMap<StepAnim, ReturnType<typeof seenTime>>();
+function wakes(step: StepAnim, t: number, atoms: Atom[], opacity: (id: string) => number, follow = false, magnet = false): string[] {
   const out: string[] = [];
-  const now = t * step.duration;
+  // (magnet: by the time that is seen, so that what is thrown off in the slow stretch leaves the wake that it is seen to leave.)
+  let seen = magnet && step.slow?.length ? seenIn.get(step) : undefined;
+  if (!seen && magnet && step.slow?.length) seenIn.set(step, (seen = seenTime(step)));
+  const now = seen ? seen.at(t) : t * step.duration;
+  const moment = (s: number) => (seen ? seen.back(s) : s / step.duration);
   if (now <= 0) return out;
   // Sampled at fixed moments of the step, so that the shape stays put while it fades.
   const first = Math.max(0, Math.ceil((now - WAKE.life) / WAKE.step) * WAKE.step);
@@ -2485,14 +2491,14 @@ function wakes(step: StepAnim, t: number, atoms: Atom[], opacity: (id: string) =
     const pts: Vec[] = [];
     const wide: number[] = [];
     let peak = 0;
-    let was = trackAt(tr, first / step.duration);
+    let was = trackAt(tr, moment(first));
     for (let s = first + WAKE.step; ; s += WAKE.step) {
       const at = Math.min(s, now);
-      const p = trackAt(tr, at / step.duration);
+      const p = trackAt(tr, moment(at));
       const len = dist(p, was);
       // (The last stretch may be shorter than a whole one.)
       // (As fast as it is seen to go: what crosses in slow motion can be followed, and needs no wake.)
-      const speed = (len / Math.max(1e-3, Math.min(WAKE.step, at - (s - WAKE.step)))) * (follow && step.slow?.length ? rateAt(step, at / step.duration) * step.duration : 1);
+      const speed = (len / Math.max(1e-3, Math.min(WAKE.step, at - (s - WAKE.step)))) * (follow && step.slow?.length && !seen ? rateAt(step, at / step.duration) * step.duration : 1);
       const age = (now - at) / WAKE.life;
       const v = clamp((speed - WAKE.slow) / (WAKE.fast - WAKE.slow), 0, 1) * (1 - age);
       if (!pts.length) {

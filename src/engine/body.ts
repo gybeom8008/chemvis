@@ -61,10 +61,10 @@ export interface Swimmer {
 /**
  * CompileOptions.flow: electrons push electrons, and everything that swims is wrapped in them. Where the ways of two
  * swimmers run through each other, each bends round the other to its own side and comes back, the lighter one more.
- * Gives how far each is off its way as time goes by. `out`: how far (px) a place is out of bounds.
+ * Gives how far each is off its way as time goes by. `out`: how far (px) a place is out of bounds. `most`: how fast (px/s) it may be pushed.
  */
-export function shunned(swim: Swimmer[], secs: number, out: (at: Vec, reach: number, now: Vec) => number): ((t: number) => Vec)[] {
-  const n = Math.max(2, Math.ceil(secs * 60)), RAMP = 0.55, GAP = 3;
+export function shunned(swim: Swimmer[], secs: number, out: (at: Vec, reach: number, now: Vec) => number, most = Infinity): ((t: number) => Vec)[] {
+  const n = Math.max(2, Math.ceil(secs * 60)), RAMP = 0.55, GAP = most < Infinity ? 8 : 3, NEAR = most < Infinity ? -5 : 2;
   const place = swim.map((s) => s.read.map((read) => Array.from({ length: n + 1 }, (_, i) => ({ ...read(i / n) }))));
   const middle = place.map((atoms) => atoms[0].map((_, i) => ({ x: atoms.reduce((s, a) => s + a[i].x, 0) / atoms.length, y: atoms.reduce((s, a) => s + a[i].y, 0) / atoms.length })));
   const reach = swim.map((s, g) => Math.max(...place[g].map((a, j) => Math.hypot(a[0].x - middle[g][0].x, a[0].y - middle[g][0].y) + s.r[j])));
@@ -73,12 +73,12 @@ export function shunned(swim: Swimmer[], secs: number, out: (at: Vec, reach: num
   const deep = (g: number, h: number, i: number, dg?: Vec, dh?: Vec): number => {
     const x = off[h][i].x + (dh?.x ?? 0) - off[g][i].x - (dg?.x ?? 0), y = off[h][i].y + (dh?.y ?? 0) - off[g][i].y - (dg?.y ?? 0);
     if (Math.hypot(middle[h][i].x + x - middle[g][i].x, middle[h][i].y + y - middle[g][i].y) > reach[g] + reach[h] + GAP) return -GAP;
-    let most = -GAP;
+    let into = -GAP;
     for (let a = 0; a < place[g].length; a++) for (let b = 0; b < place[h].length; b++) {
       const [p, q] = [place[g][a][i], place[h][b][i]];
-      most = Math.max(most, swim[g].r[a] + swim[h].r[b] - Math.hypot(q.x + x - p.x, q.y + y - p.y));
+      into = Math.max(into, swim[g].r[a] + swim[h].r[b] - Math.hypot(q.x + x - p.x, q.y + y - p.y));
     }
-    return most;
+    return into;
   };
   for (let pass = 0; pass < 4; pass++) {
     let any = false;
@@ -86,9 +86,9 @@ export function shunned(swim: Swimmer[], secs: number, out: (at: Vec, reach: num
       if (swim[g].ids.some((id) => swim[h].ids.includes(id)) || Math.min(swim[g].weight, swim[h].weight) >= 1e9) continue;
       const first = Math.ceil(Math.max(swim[g].from, swim[h].from) * n), last = Math.floor(Math.min(swim[g].to, swim[h].to) * n);
       for (let i = first; i <= last; i++) {
-        if (deep(g, h, i) < 2) continue;
+        if (deep(g, h, i) < NEAR) continue;
         const i0 = i;
-        while (i < last && deep(g, h, i + 1) >= 2) i++;
+        while (i < last && deep(g, h, i + 1) >= NEAR) i++;
         const i1 = i, ramp = Math.min(Math.round(RAMP * 60), i0 - first, last - i1);
         // (Where one of them starts or ends up on the other there is no way round.)
         if (ramp < 8) continue;
@@ -103,7 +103,7 @@ export function shunned(swim: Swimmer[], secs: number, out: (at: Vec, reach: num
         const share = swim[h].weight / (swim[g].weight + swim[h].weight);
         let best = 0, least = Infinity;
         for (let m = 4; m <= 92; m += 4) for (const by of [m, -m]) {
-          let cost = 0.02 * m;
+          let cost = 0.02 * m + 0.5 * Math.max(0, m * Math.max(share, 1 - share) - (most * ramp) / 60 / 1.875);
           for (let k = i0 - ramp; k <= i1 + ramp; k += 2) {
             const e = env(k) * by;
             const dg = { x: -side.x * e * share, y: -side.y * e * share }, dh = { x: side.x * e * (1 - share), y: side.y * e * (1 - share) };
@@ -184,6 +184,10 @@ interface Body {
   x: number;
   y: number;
   a: number;
+  /** (The turn for which `cos` and `sin` are.) */
+  at: number;
+  cos: number;
+  sin: number;
   vx: number;
   vy: number;
   va: number;
@@ -213,11 +217,23 @@ interface Body {
 export function yielded(input: {
   /** Molecules that give way: their atoms as they are at the start of the step. */
   water: Disc[][];
+  /** (magnet) From which part of the step on each of them goes its own way (it is among `others` from then on), if it does. */
+  until?: (number | undefined)[];
+  /** (magnet) Only up to this part of the step. */
+  till?: number;
   /** Everything else, with the paths it has in this step. */
   others: { disc: Disc; track?: Keyframe[]; /** Its radius as time goes by, if it is not an atom (a bubble). */ size?: (t: number) => number }[];
   secs: number;
   box: (at: Vec, reach: number) => { x0: number; x1: number; y0: number; y1: number };
   knocks: Knock[];
+  /** (magnet) What is solid and no atom: nothing turns round a corner into it. */
+  walls?: { x: number; y: number; w: number; h: number }[];
+  /**
+   * CompileOptions.magnet: the charges there are, by atom, as time goes by. Water has a + side and a − side: near a charge it turns the
+   * one that is drawn to it. What is pushed aside stays where it comes to rest, only what has no charge bumps into
+   * others, and nothing that only stands about darts.
+   */
+  charges?: Map<string, (t: number) => number>;
 }): { ids: string[]; tracks: Map<string, Keyframe[]> }[] {
   const { water, others, secs } = input;
   if (!water.length || (!others.some((o) => o.track?.length) && !input.knocks.length)) return [];
@@ -225,7 +241,8 @@ export function yielded(input: {
   const n = Math.max(1, Math.ceil(secs * RATE));
   const dt = secs / n;
   const drag = Math.exp(-dt / 0.2);
-  const SOFT = 14, MOST = 4.4;
+  const calm = !!input.charges;
+  const SOFT = calm ? 20 : 14, MOST = calm ? 3.4 : 4.4, SPUN = calm ? 3.6 : 7;
   const bodies: Body[] = water.map((atoms) => {
     const w = atoms.map((a) => weightOf(a.el));
     const W = w.reduce((s, x) => s + x, 0);
@@ -237,28 +254,74 @@ export function yielded(input: {
     const c = input.box({ x, y }, reach);
     return {
       ids: atoms.map((a) => a.id), off, r, reach,
-      x, y, a: 0, vx: 0, vy: 0, va: 0, px: x, py: y, pa: 0, run: null, room: null, looked: -1, home: { x, y }, idle: 0, back: false,
+      x, y, a: 0, vx: 0, vy: 0, va: 0, px: x, py: y, pa: 0, at: 0, cos: 1, sin: 0, run: null, room: null, looked: -1, home: { x, y }, idle: 0, back: false,
       // (Already past the edge of its box: it may stay there.)
       box: { x0: Math.min(c.x0, x), x1: Math.max(c.x1, x), y0: Math.min(c.y0, y), y1: Math.max(c.y1, y) },
       path: [{ x, y, a: 0 }],
     };
   });
   const solid = others.map((o) => ({ r: element(o.disc.el).r, read: reader(o.track, o.disc), moves: !!o.track?.length || !!o.size, size: o.size, x: o.disc.x, y: o.disc.y }));
+  const until = bodies.map((_, i) => (input.until?.[i] ?? Infinity) * secs);
+  const all = [...bodies];
   for (const s of solid) {
     if (s.moves) Object.assign(s, pick(s.read(0)));
     if (s.size) s.r = s.size(0);
   }
+  // Which side of a molecule is + and which −, atom by atom; and what is charged as a whole.
+  const pole = water.map((atoms) => {
+    const H = atoms.filter((a) => a.el === 'H').length;
+    return H && atoms.length === H + 1 ? atoms.map((a) => (a.el === 'H' ? 1 / H : -1)) : null;
+  });
+  const own = water.map((atoms) => atoms.reduce((s, a) => s + (input.charges?.get(a.id)?.(0) ?? 0), 0));
+  const ions = others.flatMap((o, i) => { const q = input.charges?.get(o.disc.id); return q ? [{ q, i }] : []; });
+  // The charge of the whole of what each of the others belongs to (it is drawn or pushed off as a whole).
+  const whole = new Map<number, number>();
+  for (const { q, i } of ions) whole.set(i, q(0));
+  /** An ion that only stands by is drawn by an unlike charge that goes past it, and pushed off by a like one (px/s²). */
+  const pulled = (b: Body, time: number): Vec => {
+    const q0 = own[all.indexOf(b)], f = { x: 0, y: 0 };
+    for (const { q, i } of ions) {
+      const s = solid[i];
+      if (!s.moves) continue;
+      const dx = s.x - b.x, dy = s.y - b.y, d = Math.hypot(dx, dy);
+      if (d > 130 || d < 1) continue;
+      const by = clamp((-q0 * q(time / secs) * 2.6e5) / (d * d), -190, 190) * (1 - d / 130);
+      f.x += (by * dx) / d;
+      f.y += (by * dy) / d;
+    }
+    return f;
+  };
+  /** How hard, and which way round, the charges about turn a molecule. */
+  const twist = (b: Body, bi: number, t: number): number => {
+    const w = pole[bi];
+    if (!w) return 0;
+    let sum = 0;
+    for (const { q, i } of ions) {
+      const s = solid[i], dx = s.x - b.x, dy = s.y - b.y, d2 = dx * dx + dy * dy;
+      if (d2 > 118 * 118) continue;
+      const by = q(t);
+      if (!by) continue;
+      const c = Math.cos(b.a), n = Math.sin(b.a);
+      // The way its + side points, against the way to the charge: a − draws it round, a + drives it away.
+      let px = 0, py = 0;
+      b.off.forEach((o, k) => { px += w[k] * (o.x * c - o.y * n); py += w[k] * (o.x * n + o.y * c); });
+      sum += (-by * (px * dy - py * dx)) / ((Math.hypot(px, py) || 1) * Math.sqrt(d2)) / (1 + d2 / 4200);
+    }
+    return clamp(sum, -1.6, 1.6);
+  };
   const spot = (b: Body, i: number): Vec => {
-    const c = Math.cos(b.a), s = Math.sin(b.a), o = b.off[i];
-    return { x: b.x + o.x * c - o.y * s, y: b.y + o.x * s + o.y * c };
+    if (b.a !== b.at) [b.at, b.cos, b.sin] = [b.a, Math.cos(b.a), Math.sin(b.a)];
+    const o = b.off[i];
+    return { x: b.x + o.x * b.cos - o.y * b.sin, y: b.y + o.x * b.sin + o.y * b.cos };
   };
   // Two that are already nearer than they would like at the start are left so (nothing has happened yet).
-  const near = new Map<string, number>();
+  const near = new Map<number, number>(), pair = (bi: number, i: number, si: number) => (bi * 64 + i) * 8192 + si;
   bodies.forEach((b, bi) => b.off.forEach((_, i) => {
     const p = spot(b, i);
     solid.forEach((s, si) => {
+      if (calm && s.r <= 0) return;
       const d = Math.hypot(p.x - s.x, p.y - s.y);
-      if (d < b.r[i] + s.r + SOFT) near.set(`${bi}.${i}|${si}`, Math.max(d, 0));
+      if (d < b.r[i] + s.r + SOFT) near.set(pair(bi, i, si), Math.max(d, 0));
     });
   }));
   const K2 = 18 * 18;
@@ -275,16 +338,20 @@ export function yielded(input: {
   const AHEAD = 24;
   const ahead = others.map((o) => {
     const read = reader(o.track, o.disc);
-    return Array.from({ length: o.track?.length || o.size ? AHEAD + 1 : 1 }, (_, i) => ({ ...pick(read(i / AHEAD)), r: o.size ? o.size(i / AHEAD) : element(o.disc.el).r }));
+    const way = Array.from({ length: o.track?.length || o.size ? AHEAD + 1 : 1 }, (_, i) => ({ ...pick(read(i / AHEAD)), r: o.size ? o.size(i / AHEAD) : element(o.disc.el).r }));
+    const [xs, ys, r] = [way.map((s) => s.x), way.map((s) => s.y), Math.max(...way.map((s) => s.r))];
+    return { way, x0: Math.min(...xs) - r, x1: Math.max(...xs) + r, y0: Math.min(...ys) - r, y1: Math.max(...ys) + r };
   });
   const crowding = (b: Body, time: number): ((p: Vec) => number) => {
-    const from = Math.min(AHEAD, Math.ceil((time / secs) * AHEAD));
+    const from = Math.min(AHEAD, Math.ceil((time / secs) * AHEAD)), wide = 0.82 * b.reach + 2;
     return (p) => {
       let c = 0;
-      for (const way of ahead) {
+      for (const { way, x0, x1, y0, y1 } of ahead) {
+        if (p.x < x0 - wide || p.x > x1 + wide || p.y < y0 - wide || p.y > y1 + wide) continue;
         let worst = 0;
         for (let i = way.length === 1 ? 0 : from; i < way.length; i++) {
           const s = way[i];
+          if (calm && s.r <= 0) continue;
           const need = s.r + 0.82 * b.reach + 2, dx = Math.abs(s.x - p.x), dy = Math.abs(s.y - p.y);
           if (dx < need && dy < need) worst = Math.max(worst, need - Math.hypot(dx, dy));
         }
@@ -312,17 +379,28 @@ export function yielded(input: {
     return best;
   };
   // Who bumps: chosen a moment before the knock, from where the molecules are by then.
-  const LEAD = 0.16;
+  const LEAD = calm ? 0.26 : 0.16, DASH = calm ? 215 : 520;
   const knocks = input.knocks.map((k) => ({ ...k, s: k.t * secs, taken: false })).filter((k) => k.s > 0.05).sort((p, q) => p.s - q.s);
-  let pressed = false;
+  let close: Map<Body, number[]> | null = null, looked = 0;
+  let pressed = false, turning = ions.length > 0;
   for (let step = 1; step <= n; step++) {
     const time = step * dt;
-    let stirring = pressed;
+    if (input.till !== undefined && time > input.till * secs + 2 * dt) break;
+    let stirring = pressed || turning;
     pressed = false;
+    turning = false;
+    // (What goes its own way from now on is no longer one of those that are pushed.)
+    all.forEach((b, i) => {
+      if (time < until[i]) return;
+      const at = bodies.indexOf(b);
+      if (at >= 0) bodies.splice(at, 1);
+      b.path.push({ x: b.x, y: b.y, a: b.a });
+    });
     for (const s of solid) if (s.moves) {
       const p = s.read(time / secs);
       const r = s.size ? s.size(time / secs) : s.r;
       if (Math.abs(p.x - s.x) + Math.abs(p.y - s.y) + Math.abs(r - s.r) > 1e-4) stirring = true;
+      if (Math.abs(p.x - s.x) + Math.abs(p.y - s.y) > 10) close = null;
       s.x = p.x;
       s.y = p.y;
       s.r = r;
@@ -331,9 +409,9 @@ export function yielded(input: {
       if (k.taken || time < k.s - LEAD) continue;
       k.taken = true;
       const from = { x: k.at.x - k.dir.x * (k.r + 30), y: k.at.y - k.dir.y * (k.r + 30) };
-      let best: Body | null = null, bd = 74;
+      let best: Body | null = null, bd = calm ? 62 : 74;
       for (const b of bodies) {
-        if (b.run) continue;
+        if (b.run || (calm && Math.abs(own[all.indexOf(b)]) > 1e-6)) continue;
         const d = Math.hypot(b.x - from.x, b.y - from.y);
         if (d < bd) [best, bd] = [b, d];
       }
@@ -341,30 +419,39 @@ export function yielded(input: {
       // It gets there at the moment of the knock, and comes back off it slower.
       const left = Math.max(dt, k.s - time);
       const to = { x: k.at.x - k.dir.x * (k.r + 15), y: k.at.y - k.dir.y * (k.r + 15) };
-      best.run = { from: time, to: k.s, vx: clamp((to.x - best.x) / left, -520, 520), vy: clamp((to.y - best.y) / left, -520, 520) };
+      best.run = { from: time, to: k.s, vx: clamp((to.x - best.x) / left, -DASH, DASH), vy: clamp((to.y - best.y) / left, -DASH, DASH) };
     }
     for (const b of bodies) {
       b.px = b.x;
       b.py = b.y;
       b.pa = b.a;
       if (b.run) {
-        if (time <= b.run.to) [b.vx, b.vy] = [b.run.vx, b.run.vy];
+        if (time <= b.run.to) {
+          // (calm: it gathers speed, and is there at the moment all the same.)
+          const x = calm ? clamp((time - b.run.from) / Math.max(1e-6, b.run.to - b.run.from), 0, 1) : 0, k = calm ? 0.35 + 1.3 * x : 1;
+          [b.vx, b.vy] = [k * b.run.vx, k * b.run.vy];
+        }
         else {
-          [b.vx, b.vy] = [-0.35 * b.run.vx, -0.35 * b.run.vy];
+          [b.vx, b.vy] = calm ? [-0.45 * b.run.vx, -0.45 * b.run.vy] : [-0.35 * b.run.vx, -0.35 * b.run.vy];
           b.va += 1.5 * Math.sign(b.run.vx - b.run.vy);
           b.run = null;
         }
         stirring = true;
-      } else if (b.room) {
+      } else if (b.room && !(calm && Math.abs(own[all.indexOf(b)]) > 1e-6 && pulled(b, time).x ** 2 + pulled(b, time).y ** 2 > 400)) {
         // It slips out to where there is room, quickly.
         const dx = b.room.x - b.x, dy = b.room.y - b.y, d = Math.hypot(dx, dy);
         if (d < 5) b.room = null;
         else {
-          const v = Math.min(330, 9 * d);
-          b.vx += ((v * dx) / d - b.vx) * Math.min(1, 14 * dt);
-          b.vy += ((v * dy) / d - b.vy) * Math.min(1, 14 * dt);
+          const v = calm ? Math.min(210, 7 * d) : Math.min(330, 9 * d), soon = Math.min(1, (calm ? 9 : 14) * dt);
+          b.vx += ((v * dx) / d - b.vx) * soon;
+          b.vy += ((v * dy) / d - b.vy) * soon;
           stirring = true;
         }
+      }
+      if (calm && ions.length && Math.abs(own[all.indexOf(b)]) > 1e-6) {
+        const f = pulled(b, time);
+        b.vx += f.x * dt;
+        b.vy += f.y * dt;
       }
       b.x += b.vx * dt;
       b.y += b.vy * dt;
@@ -372,7 +459,7 @@ export function yielded(input: {
     }
     // Water closes behind what went through it: once that is past, what was pushed aside comes back, if its place is free.
     for (const b of bodies) {
-      if (b.back || b.room || b.run || Math.hypot(b.x - b.home.x, b.y - b.home.y) < 16) continue;
+      if (calm || b.back || b.room || b.run || Math.hypot(b.x - b.home.x, b.y - b.home.y) < 16) continue;
       b.idle = Math.abs(b.vx) + Math.abs(b.vy) < 14 ? b.idle + dt : 0;
       if (b.idle < 0.12 || secs - time < 0.5) continue;
       if (solid.some((s) => Math.hypot(s.x - b.home.x, s.y - b.home.y) < s.r + b.reach + 8) || crowding(b, time)(b.home) > 9) continue;
@@ -384,9 +471,16 @@ export function yielded(input: {
       for (const b of bodies) b.path.push({ x: b.x, y: b.y, a: b.a });
       continue;
     }
+    // (What is anywhere near each of them, looked up now and then: nothing goes far in so short a time.)
+    if (!close || step - looked >= 5) {
+      looked = step;
+      close = new Map(bodies.map((b) => [b, solid.map((_, si) => si).filter((si) => Math.abs(b.x - solid[si].x) < b.reach + solid[si].r + SOFT + 70 && Math.abs(b.y - solid[si].y) < b.reach + solid[si].r + SOFT + 70)]));
+    }
     for (let pass = 0; pass < 2; pass++) {
       bodies.forEach((b, bi) => {
-        solid.forEach((s, si) => {
+        close!.get(b)!.forEach((si) => {
+          const s = solid[si];
+          if (calm && s.r <= 0) return;
           const reach = b.reach + s.r + SOFT;
           if (Math.abs(b.x - s.x) > reach || Math.abs(b.y - s.y) > reach) return;
           for (let i = 0; i < b.off.length; i++) {
@@ -395,7 +489,9 @@ export function yielded(input: {
             const d = Math.hypot(dx, dy) || 1e-6;
             const hard = b.r[i] + s.r + 2;
             if (d >= hard + SOFT - 2) continue;
-            const key = `${bi}.${i}|${si}`;
+            const mine = all.indexOf(b), key = pair(mine, i, si);
+            // (Unlike charges do not push each other off before they touch.)
+            if (d >= hard && Math.abs(own[mine]) > 1e-6 && own[mine] * (whole.get(si) ?? 0) < 0) continue;
             const was = near.get(key);
             // Water gives before it is touched: a cushion of it is pushed ahead.
             let by = d < hard ? hard - d + 0.12 * (SOFT - 2) : 0.12 * (hard + SOFT - 2 - d);
@@ -409,7 +505,14 @@ export function yielded(input: {
               if (d > was) near.set(key, d);
             }
             push(b, p, dx / d, dy / d, by);
-            if (!b.room && !b.run && time - b.looked > 0.2) {
+            if (calm && d < 0.6 * hard) {
+              // (Caught in it, it does not turn out of it: straight away.)
+              const cx = b.x - s.x, cy = b.y - s.y, c = Math.hypot(cx, cy) || 1, deep = 1.2 * (1 - d / hard);
+              b.x += (cx / c) * deep;
+              b.y += (cy / c) * deep;
+            }
+            // (What something is about to draw to it only makes room, and does not go off first.)
+            if (!b.room && !b.run && time - b.looked > 0.2 && until[mine] === Infinity) {
               b.looked = time;
               b.room = roomFor(b, time);
             }
@@ -420,7 +523,8 @@ export function yielded(input: {
           const reach = b.reach + o.reach + 3;
           if (Math.abs(b.x - o.x) > reach || Math.abs(b.y - o.y) > reach) continue;
           // (Two that nobody has moved are left as they are, however near.)
-          if (Math.abs(b.x - b.home.x) + Math.abs(b.y - b.home.y) + Math.abs(o.x - o.home.x) + Math.abs(o.y - o.home.y) < 0.5) continue;
+          if (Math.abs(b.x - b.home.x) + Math.abs(b.y - b.home.y) + Math.abs(o.x - o.home.x) + Math.abs(o.y - o.home.y) + (calm ? 12 * (Math.abs(b.a) + Math.abs(o.a)) : 0) < 0.5) continue;
+          let deep = 0;
           for (let i = 0; i < b.off.length; i++) for (let j = 0; j < o.off.length; j++) {
             const p = spot(b, i), q = spot(o, j);
             const dx = p.x - q.x, dy = p.y - q.y;
@@ -430,11 +534,32 @@ export function yielded(input: {
             // (Part by part: two that began entangled are not shot apart.)
             const by = Math.min(1.2, (want - d) / 2);
             if (want - d > 0.5) pressed = true;
+            deep = Math.max(deep, 1 - d / want);
             push(b, p, dx / d, dy / d, by);
             push(o, q, -dx / d, -dy / d, by);
           }
+          if (calm && deep > 0.35) {
+            // (Caught in each other, they do not turn out of it: straight apart.)
+            const dx = b.x - o.x, dy = b.y - o.y, d = Math.hypot(dx, dy) || 1, by = 1.4 * deep;
+            // (No way out for one of them on that side.)
+            for (const [m, x, y] of [[b, dx, dy], [o, -dx, -dy]] as const) if (m.room && (m.room.x - m.x) * x + (m.room.y - m.y) * y < 0) [m.room, m.looked] = [null, time];
+            b.x += (dx / d) * by;
+            b.y += (dy / d) * by;
+            o.x -= (dx / d) * by;
+            o.y -= (dy / d) * by;
+          }
         }
       });
+    }
+    for (const b of bodies) for (const h of input.walls ?? []) {
+      if (b.x < h.x - b.reach || b.x > h.x + h.w + b.reach || b.y < h.y - b.reach || b.y > h.y + h.h + b.reach) continue;
+      for (let i = 0; i < b.off.length; i++) {
+        const p = spot(b, i), r = 0.7 * b.r[i];
+        const [left, right, up, down] = [p.x - h.x + r, h.x + h.w + r - p.x, p.y - h.y + r, h.y + h.h + r - p.y], least = Math.min(left, right, up, down);
+        if (least <= 0) continue;
+        push(b, p, least === left ? -1 : least === right ? 1 : 0, least === left || least === right ? 0 : least === up ? -1 : 1, Math.min(least, 1.2));
+        pressed = true;
+      }
     }
     for (const b of bodies) {
       b.x = clamp(b.x, b.box.x0, b.box.x1);
@@ -445,7 +570,7 @@ export function yielded(input: {
         b.x = b.px + ((b.x - b.px) * MOST) / gone;
         b.y = b.py + ((b.y - b.py) * MOST) / gone;
       }
-      b.a = b.pa + clamp(b.a - b.pa, -0.12, 0.12);
+      b.a = b.pa + clamp(b.a - b.pa, -SPUN / 60, SPUN / 60);
       const v = { x: (b.x - b.px) / dt, y: (b.y - b.py) / dt };
       // (What pushes at 600 px/s for a frame does not send a molecule across the stage.)
       const speed = Math.hypot(v.x, v.y);
@@ -454,18 +579,31 @@ export function yielded(input: {
         b.vx = v.x * most * drag;
         b.vy = v.y * most * drag;
       }
-      b.va = clamp((b.a - b.pa) / dt, -7, 7) * drag;
+      b.va = clamp((b.a - b.pa) / dt, -SPUN, SPUN) * drag;
+      if (ions.length) {
+        const by = twist(b, all.indexOf(b), time / secs);
+        b.va += by * 34 * dt;
+        if (Math.abs(by) > 0.05) turning = true;
+      }
       b.path.push({ x: b.x, y: b.y, a: b.a });
     }
   }
-  return bodies.filter((b) => b.path.some((p) => Math.abs(p.x - b.path[0].x) + Math.abs(p.y - b.path[0].y) + 20 * Math.abs(p.a) > 0.4)).map((b) => {
+  return all.filter((b) => b.path.some((p) => Math.abs(p.x - b.path[0].x) + Math.abs(p.y - b.path[0].y) + 20 * Math.abs(p.a) > 0.4)).map((b) => {
     const tracks = new Map<string, Keyframe[]>();
     b.ids.forEach((id, i) => {
       const o = b.off[i];
       const tr: Keyframe[] = [];
-      b.path.forEach((p, k) => {
+      // (calm: what is still on its way when the step ends comes to rest by then, and does not stop dead.)
+      const last = b.path.length - 1, rest = calm && last === n ? Math.min(last, Math.round(0.4 * RATE)) : 0;
+      b.path.forEach((own, k) => {
         // Every other sample, and the last: 60 a second.
         if (k % 2 && k < b.path.length - 1) return;
+        let p = own;
+        const x = rest ? (k - (last - rest)) / rest : 0;
+        if (x > 0 && x < 1) {
+          const f = last - rest + rest * (x + x * x - x ** 3), i = Math.min(last - 1, Math.floor(f)), [q, r] = [b.path[i], b.path[i + 1]];
+          p = { x: lerp(q.x, r.x, f - i), y: lerp(q.y, r.y, f - i), a: lerp(q.a, r.a, f - i) };
+        }
         const c = Math.cos(p.a), s = Math.sin(p.a);
         tr.push({ t: k / n, x: p.x + o.x * c - o.y * s, y: p.y + o.x * s + o.y * c });
       });

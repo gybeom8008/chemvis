@@ -342,6 +342,29 @@ export function rateAt(step: Pick<StepAnim, 'duration' | 'slow'>, t: number): nu
   return rate;
 }
 
+/**
+ * The time of a step as it is seen: how many seconds of watching have gone by at its moment t, and which moment is seen after so many.
+ * `share`: how much of what the slow stretches are drawn out by counts (1: all of it).
+ */
+export function seenTime(step: Pick<StepAnim, 'duration' | 'slow'>, share = 1): { at: (t: number) => number; back: (s: number) => number } {
+  const ts = [...new Set([...Array.from({ length: 401 }, (_, i) => i / 400), ...(step.slow ?? []).flatMap((s) => Array.from({ length: 301 }, (_, i) => clamp(s.from - EASE_IN - 0.002 + ((s.to - s.from + EASE_IN + EASE_OUT + 0.004) * i) / 300, 0, 1)))])].sort((p, q) => p - q);
+  const ss = [0];
+  for (let i = 1; i < ts.length; i++) {
+    const plain = (ts[i] - ts[i - 1]) * step.duration;
+    ss.push(ss[i - 1] + plain + share * ((ts[i] - ts[i - 1]) / rateAt(step, (ts[i] + ts[i - 1]) / 2) - plain));
+  }
+  const read = (from: number[], to: number[], x: number): number => {
+    let lo = 1, hi = from.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (from[mid] < x) lo = mid + 1;
+      else hi = mid;
+    }
+    return lerp(to[lo - 1], to[lo], clamp((x - from[lo - 1]) / Math.max(1e-12, from[lo] - from[lo - 1]), 0, 1));
+  };
+  return { at: (t) => read(ts, ss, t), back: (s) => read(ss, ts, s) };
+}
+
 /** The moment of a step `dt` seconds after its moment t. */
 export function passed(step: Pick<StepAnim, 'duration' | 'slow'>, t: number, dt: number): number {
   if (!step.slow?.length) return t + dt / step.duration;
@@ -527,4 +550,6 @@ export interface Timeline {
   flow?: boolean;
   /** Compiled with CompileOptions.whole: a pair that has been let go keeps clear of the atom it was shared with. */
   whole?: boolean;
+  /** Compiled with CompileOptions.magnet: what moves is moved by a force, and turned by it. */
+  magnet?: boolean;
 }

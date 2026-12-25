@@ -101,6 +101,7 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="uncoloured">색이 전자쌍과 따로 변하던 방식</option>
           <option value="unpushed">전자쌍이 저절로 풀리던 방식</option>
           <option value="together">여러 쌍이 거의 함께 움직이던 방식</option>
           <option value="lines-between">둘을 잇는 선이 있던 움직임</option>
@@ -113,7 +114,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>놓인 전자쌍은 곧바로 밀려나고, 색은 전자쌍과 함께 움직임</small>
+        <figcaption>검토할 방식 <small>분자가 전하의 힘에 돌고, 밀려나고, 끌려감</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -137,24 +138,25 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (colour goes across an atom as a front, and what is let go stays where it was until the event is over), or an older way.
+// Left: the state just before the change under review (molecules slide along their ways without turning, and what is let go is not thrown off), or an older way.
 const setLeft = (v: string) => {
-  const which = v === 'unpushed' || v === 'together' || v === 'lines-between' || v === 'lines' || v === 'pairs' || v === 'noweight' || v === 'atonce' || v === 'jumping' ? v : 'prev';
-  oldStage.style = which === 'lines' ? 'lines' : 'pairs';
   // (Each older way is without what came after it.)
-  const age = ['prev', 'unpushed', 'together', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'].indexOf(which);
-  oldStage.look = age <= 6 ? 'clear' : 'color';
-  oldStage.weight = oldStage.grip = age <= 5;
-  oldStage.follow = age <= 4;
-  oldStage.intact = age <= 3;
-  oldStage.pull = age <= 2 ? 'pouch' : 'lines';
-  oldStage.solo = age <= 1;
-  oldStage.flow = age <= 0;
-  oldStage.whole = false;
+  const ways = ['prev', 'uncoloured', 'unpushed', 'together', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'];
+  const which = ways.includes(v) ? v : 'prev', age = ways.indexOf(which);
+  oldStage.style = which === 'lines' ? 'lines' : 'pairs';
+  oldStage.look = age <= 7 ? 'clear' : 'color';
+  oldStage.weight = oldStage.grip = age <= 6;
+  oldStage.follow = age <= 5;
+  oldStage.intact = age <= 4;
+  oldStage.pull = age <= 3 ? 'pouch' : 'lines';
+  oldStage.solo = age <= 2;
+  oldStage.flow = age <= 1;
+  oldStage.whole = age <= 0;
+  oldStage.magnet = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. Pulling, letting go and colour are one thing (docs/plan/depiction.md 2.19).
+// Right: under review. Molecules answer to charge like magnet blocks (docs/plan/depiction.md 2.20).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

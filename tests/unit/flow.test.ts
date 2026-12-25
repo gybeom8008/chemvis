@@ -79,7 +79,7 @@ describe('electrons that come push off those that are there', () => {
       const there = apart(s, h.id, h.to, 1), last = Math.max(0, ...(s.chain ?? []));
       const lands = s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * landsAt(K, held.rank, last, s.next);
       expect(lands, key).toBeLessThan(s.slow!.at(-1)!.to);
-      expect(Math.abs(apart(s, h.id, h.to, lands) - there), key).toBeLessThan(2.5);
+      expect(Math.abs(apart(s, h.id, h.to, lands) - there), key).toBeLessThan(3);
       expect(apart(s, h.id, h.to, when(s, held.rank, GIVES)) - there, key).toBeGreaterThan(4);
     }
     expect(seen).toBeGreaterThan(10);

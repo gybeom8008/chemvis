@@ -57,6 +57,8 @@ export class Stage {
   flow = true;
   /** Pulling, letting go and colour are one thing (CompileOptions.whole). Off: as it was before that. */
   whole = true;
+  /** Molecules turn and are pushed off like magnet blocks, and travel by forces (CompileOptions.magnet). Off: as it was before that. */
+  magnet = true;
   /** How a pull is told: by the sucked pouch of the electrons, or by lines from the one to the other (DrawOptions.pull). */
   pull: 'pouch' | 'lines' = 'pouch';
   /** How far (s) the time of the scene has fallen behind the clock on the wall. */
@@ -100,6 +102,7 @@ export class Stage {
       solo: pairs && this.look === 'clear' && this.solo,
       flow: pairs && this.look === 'clear' && this.flow,
       whole: pairs && this.look === 'clear' && this.whole,
+      magnet: pairs && this.look === 'clear' && this.magnet,
     });
     if (res.timeline) {
       this.src = src;

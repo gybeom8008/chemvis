@@ -35,10 +35,11 @@ import {
 } from '../util/math';
 import { Rng } from '../util/rng';
 import { flung, jostled, reader, shunned, wagged, weightOf, yielded, type Disc, type Knock } from './body';
+import { passing, attracted, buffeted, carried, gathered, returned, slowing, thrown, type Pose } from './forces';
 import { GROOVES, IN, NOTCH, NOTCH_SECS, OUT, STROKE, WHEEL, pressOf, seenAt, shut, turnAt } from './enzyme';
 import { SEAT, along, behind, homing, inRelay, legOf, onWay, seatAt, tripsOf, wayOf, wireOf, type Relay, type Trip, relayBox } from './relay';
-import type { ArrowAnim, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
-import { ACROSS, GIVES, HOP_WAIT, PAIR_ROOM, NEXT_AT, NEXT_SOLO, SEEN, SEEN_LEAP, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, freedAt, hopProgress, inTurn, landsAt, momentOf, reachAt, reachOf, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
+import type { ArrowAnim, ElectronEnd, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
+import { ACROSS, GIVES, HOP_WAIT, PAIR_ROOM, NEXT_AT, NEXT_SOLO, SEEN, SEEN_LEAP, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, freedAt, hopProgress, inTurn, landsAt, momentOf, reachAt, reachOf, seenTime, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
   type LeftBehind,
   sameFormula,
@@ -346,6 +347,14 @@ export interface CompileOptions {
    *    own pushes it off at once, as far as that pair needs room. Until it is clear the pair stays pressed (pairs.ts).
    */
   whole?: boolean;
+  /**
+   * With `whole`: molecules are like magnet blocks (docs/plan/depiction.md 2.20, forces.ts). Each time charge changes
+   * place, what it acts on moves then and there, and a force that does not go through the middle of a thing turns it.
+   *  - What is let go springs off and turns, is drawn round to the atom it takes hold of, and is thrown off, turning,
+   *    the moment nothing holds it any more.
+   *  - Whatever travels has a weight: it gathers speed, bends where it is knocked, turns as it goes, and comes to rest.
+   */
+  magnet?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -402,6 +411,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.solo = ctx.intact && !!opts.solo;
   ctx.flow = ctx.solo && !!opts.flow;
   ctx.whole = ctx.flow && !!opts.whole;
+  ctx.magnet = ctx.whole && !!opts.magnet;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -467,7 +477,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
 
   if (ctx.errors.length) return { timeline: null, errors: ctx.errors, warnings: ctx.warnings };
   return {
-    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(ctx.flow ? { flow: true } : {}), ...(ctx.whole ? { whole: true } : {}) },
+    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(ctx.flow ? { flow: true } : {}), ...(ctx.whole ? { whole: true } : {}), ...(ctx.magnet ? { magnet: true } : {}) },
     errors: [],
     warnings: ctx.warnings,
   };
@@ -521,6 +531,7 @@ function compileSteps(ctx: Ctx, input: StepAst[]): StepAnim[] {
     ctx.shedTo = [];
     ctx.knocks = [];
     ctx.swims = [];
+    ctx.draws = [];
     ctx.firstHit = 1;
     ctx.afterCommands = [];
     ctx.batteryMode = null;
@@ -624,6 +635,8 @@ class Ctx {
   flow = false;
   /** See CompileOptions.whole. */
   whole = false;
+  /** See CompileOptions.magnet. */
+  magnet = false;
   /** The whole script: what a protein is for is known only from what is done with it later. */
   script: { header: Cmd[]; steps: StepAst[] } = { header: [], steps: [] };
   /** What changes in the middle of this step, and how it was before (StepAnim.stages). */
@@ -645,13 +658,17 @@ class Ctx {
     if (!this.plannedMotion) return smooth;
     if (!this.tangible) return gentle;
     if (typeof feel === 'function') return feel;
-    if (feel === 'push' && this.weight) return flung(length, secs);
-    if (feel === 'pull' && this.clack) return drawn(length);
+    if (feel === 'push' && this.weight) return this.magnet ? thrown(length, secs) : flung(length, secs);
+    if (feel === 'pull' && this.clack) return this.meeting(length, secs).come;
     if (feel === 'pull') {
       const give = Math.min(0.04, 5 / Math.max(1, length));
       return (u) => pulled(u, give);
     }
     return feel === 'push' ? pushed : feel === 'even' ? gentle : glide;
+  }
+  /** How two that attract close a `way` between them, and turn to each other, over `secs` seconds: fractions, after the fraction u of the time. */
+  meeting(way: number, secs: number): { come: Pace; face: Pace } {
+    return this.magnet ? attracted(way, secs) : { come: drawn(way), face: (u) => smooth(clamp(u / TURNED_BY, 0, 1)) };
   }
   /**
    * Add a passing displacement to atoms on top of whatever paths they have in this step (a body
@@ -1031,6 +1048,35 @@ class Ctx {
     return null;
   }
 
+  /**
+   * CompileOptions.magnet: where something that comes in at `from` goes on to: clear of all but the free water (that gives way), wherever
+   * that is on its way in this step, and if it can be with nothing between.
+   */
+  openSpot(from: Vec, r: Region, reach: number, margin: number, charge = 0): Vec {
+    const all = this.standing(new Set()).map((a) => { const tr = this.A.tracks.get(a.id); return { r: element(a.el).r, solid: !!a.lattice, at: tr?.length ? [tr[0], trackPos(tr, 0.5), tr[tr.length - 1]] : [a] }; });
+    const wall = all.filter((a) => a.solid);
+    // (A charge goes on to where the unlike ones are, and away from the like ones; and nothing goes back through the tube that it came out of.)
+    const ions = charge ? allComponents(this.w).filter((c) => !this.w.atoms.get(c[0])!.crowd).map((c) => ({ q: componentCharge(this.w, c) * charge, at: centerOf(this.w, c) })).filter((o) => o.q) : [];
+    const draws = (p: Vec) => ions.reduce((s, o) => { const d = dist(o.at, p); return s + (o.q < 0 ? 0.35 * Math.max(0, 170 - Math.max(d, 85)) : -0.6 * Math.max(0, 170 - d)); }, 0);
+    const room = (p: Vec) => Math.min(...all.map((a) => Math.min(...a.at.map((q) => dist(p, q))) - a.r - reach), 60);
+    let best = from, most = -Infinity;
+    for (let i = 0; i < 160; i++) {
+      const p = randomInRegion(r, this.rng, margin);
+      const rooms = [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85].map((f) => room(lerpV(from, p, f))), way = Math.min(...rooms, 20), through = rooms.reduce((s, x) => s + Math.max(0, -x), 0);
+      const tube = [0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 1].some((f) => this.inTube(lerpV(from, p, f), reach));
+      const shut = tube || wall.some((a) => { const d = sub(p, from), f = clamp(((a.at[0].x - from.x) * d.x + (a.at[0].y - from.y) * d.y) / Math.max(1, d.x * d.x + d.y * d.y), 0, 1); return dist(a.at[0], lerpV(from, p, f)) < a.r + reach; });
+      const got = room(p) + 1.5 * way - 2.5 * through - 0.12 * Math.abs(dist(p, from) - 190) - (this.inEnzyme(p, 26) ? 200 : 0) - (shut ? 300 : 0) + draws(p);
+      if (got > most) [best, most] = [p, got];
+    }
+    return best;
+  }
+
+  /** Would something so wide be in the glass of the salt bridge here? */
+  inTube(p: Vec, pad: number): boolean {
+    const b = this.stage.bridge;
+    return !!b && [b.left, b.right].some((m) => Math.abs(p.x - m.x) < 13 + pad && p.y < m.y + pad);
+  }
+
   inGrain(p: Vec, pad: number): boolean {
     for (const g of this.stage.grains ?? []) {
       const c = centroid(g.pts);
@@ -1310,8 +1356,8 @@ class Ctx {
    * Move a set of atoms rigidly along a path of the pivot, optionally turning
    * by `rotation` radians, between step times t0 and t1.
    */
-  moveGroup(ids: string[], pivot: Vec, path: Vec[], rotation: number, t0: number, t1: number, turnBy = 1, feel?: Feel | Pace): void {
-    const pts = resample(path, 14);
+  moveGroup(ids: string[], pivot: Vec, path: Vec[], rotation: number, t0: number, t1: number, turnBy = 1, feel?: Feel | Pace, turns?: Pace): void {
+    const pts = resample(path, this.magnet ? 40 : 14);
     const total = polyLength(pts) || 1;
     const fr: number[] = [0];
     for (let i = 1; i < pts.length; i++) fr.push(fr[i - 1] + dist(pts[i - 1], pts[i]) / total);
@@ -1333,7 +1379,10 @@ class Ctx {
     // Moves start and stop gently: the same stretch of time covers little ground at both ends
     // and most in the middle. The turn is finished after `turnBy` of the way.
     if (feel === 'pull') this.firstHit = Math.min(this.firstHit, t0 + (t1 - t0) * PULL_MEET);
-    const N = Math.max(typeof feel === 'function' ? 240 : this.plannedMotion ? 120 : 18, pts.length);
+    const N = Math.max(typeof feel === 'function' || (this.magnet && feel) ? 240 : this.plannedMotion ? 120 : 18, pts.length);
+    // (magnet: what is thrown spins on a little after it has slowed; what is drawn swings round to what draws it.)
+    const span = (t1 - t0) * this.secs, spin = 1.3 * slowing(total, span);
+    const turned: Pace | null = turns ? turns : !this.magnet || !rotation ? null : feel === 'push' ? (u) => carried(u * span, spin) / carried(span, spin) : feel === 'pull' && turnBy >= 1 ? this.meeting(total, span).face : null;
     const offsets = ids.map((id) => {
       const at = this.w.atoms.get(id)!;
       return { id, off: sub(at, pivot), start: { x: at.x, y: at.y } };
@@ -1351,7 +1400,7 @@ class Ctx {
         for (let i = 0; i <= N; i++) {
           const u = i / N;
           const f = pace(u);
-          const q = add(along(f), rotate(off, rotation * smooth(clamp(f / Math.max(turnBy, 1e-6), 0, 1))));
+          const q = add(along(f), rotate(off, rotation * (turned ? turned(u) : smooth(clamp(f / Math.max(turnBy, 1e-6), 0, 1)))));
           if (i === 0 && this.A.tracks.get(id)?.length) continue;
           this.pushKf(id, { t: t0 + (t1 - t0) * u, x: q.x, y: q.y });
         }
@@ -1375,7 +1424,7 @@ class Ctx {
    * CompileOptions.weight: along `via` as things go in water, which is not by themselves: something
    * bumps into it, it is knocked on, is slowed, and is bumped again from another side.
    */
-  jostle(ids: string[], via: Vec[], t0: number, t1: number, region: Region | null, rotation = 0, wiggle = 1): void {
+  jostle(ids: string[], via: Vec[], t0: number, t1: number, region: Region | null, rotation = 0, wiggle = 1, then?: Onward): void {
     const from = Math.max(t0, Math.min(0.05, t1 * 0.4));
     const most = Math.max(via.length - 1, Math.floor(((t1 - from) * this.secs) / 0.34));
     const lens = via.slice(1).map((p, i) => dist(p, via[i]));
@@ -1384,7 +1433,9 @@ class Ctx {
     const way = (): Vec[] => {
       const path: Vec[] = [via[0]];
       lens.forEach((l, i) => {
-        const n = clamp(Math.round(l / 78), 1, Math.max(1, Math.round((most * l) / total)));
+        // (magnet: nothing knocks it on a leg that begins or ends within what is solid.)
+        const solid = this.magnet && region && [via[i], via[i + 1]].some((p) => p.x < region.x - 1 || p.x > region.x + region.w + 1 || p.y < region.y - 1 || p.y > region.y + region.h + 1);
+        const n = solid ? 1 : clamp(Math.round(l / 78), 1, Math.max(1, Math.round((most * l) / total)));
         const side = perp(norm(sub(via[i + 1], via[i])));
         for (let k = 1; k < n; k++) {
           const amp = Math.min(46, (0.62 * l) / n) * wiggle * (0.55 + 0.45 * this.rng.next()) * (this.rng.next() < 0.5 ? -1 : 1);
@@ -1399,18 +1450,22 @@ class Ctx {
     // Of a number of ways, the one on which it runs through the least of what is there or on its way as well.
     // (Water that stands about gives way.)
     const mine = new Set(ids);
-    const moved = [...this.w.atoms.values()].filter((a) => !a.gone && !mine.has(a.id) && (!a.crowd || this.A.tracks.has(a.id)));
+    // (magnet: what an ion holds round it does not.)
+    const held = new Set(this.magnet ? this.standing(mine).map((a) => a.id) : []);
+    const moved = [...this.w.atoms.values()].filter((a) => !a.gone && !mine.has(a.id) && (!a.crowd || this.A.tracks.has(a.id) || held.has(a.id)));
     const N = 36;
     const there = moved.map((a) => {
       const read = reader(this.A.tracks.get(a.id), { x: a.x, y: a.y });
       return { r: element(a.el).r, p: Array.from({ length: N + 1 }, (_, i) => ({ ...read(from + ((t1 - from) * i) / N) })) };
     });
     const through = (path: Vec[]): number => {
-      const pace = jostled(path).at;
+      const pace = jostled(path).at, pose = this.magnet ? this.tumbling(ids, path, (t1 - from) * this.secs, rotation).pose : null;
       let cost = 0;
       for (let i = 1; i < N; i++) {
-        const q = polyAt(path, pace(i / N));
+        const q = pose ? pose((i / N) * (t1 - from) * this.secs) : polyAt(path, pace(i / N));
         if (this.inEnzyme(q, r)) cost += 2;
+        // (Out of the tube of a salt bridge by its mouth.)
+        if (this.magnet && this.inTube(q, r - 4) && Math.abs(q.x - via[0].x) > 5) cost += 2;
         for (const o of there) {
           const d = Math.abs(o.p[i].x - q.x) + Math.abs(o.p[i].y - q.y);
           if (d < 1.5 * (r + o.r)) cost += Math.max(0, 1 - dist(o.p[i], q) / (r + o.r + 3));
@@ -1423,12 +1478,71 @@ class Ctx {
       const other = way(), cost = through(other);
       if (cost < least) [path, least] = [other, cost];
     }
-    const { at, knocks } = jostled(path);
-    for (const k of knocks) this.knocks.push({ t: from + (t1 - from) * k.u, at: path[k.i], dir: norm(sub(path[k.i + 1], path[k.i])), r });
-    this.moveGroup(ids, via[0], path, rotation, from, t1, 1, at);
+    if (this.magnet) {
+      const { pose, at } = this.tumbling(ids, path, (t1 - from) * this.secs, rotation);
+      if (then) {
+        const swum = (t1 - from) * this.secs, starts = (then.from - from) * this.secs, go = this.onward(then), last = via.at(-1)!;
+        this.tumble(ids, via[0], (s) => {
+          const q = pose(Math.min(s, swum)), p = go(s - starts);
+          return { x: q.x + p.x - last.x, y: q.y + p.y - last.y, a: q.a + p.a };
+        }, from, then.to);
+      } else this.tumble(ids, via[0], pose, from, t1);
+      path.slice(1).forEach((p, i) => this.knocks.push({ t: from + at[i] / this.secs, at: path[i], dir: norm(sub(p, path[i])), r }));
+    } else {
+      const { at, knocks } = jostled(path);
+      for (const k of knocks) this.knocks.push({ t: from + (t1 - from) * k.u, at: path[k.i], dir: norm(sub(path[k.i + 1], path[k.i])), r });
+      this.moveGroup(ids, via[0], path, rotation, from, t1, 1, at);
+    }
     const before = this.swims.find((s) => s.ids[0] === ids[0] && Math.abs(s.to - from) < 0.02);
     if (before) before.to = t1;
     else this.swims.push({ ids, from, to: t1 });
+  }
+
+  /** Where something is on its way `then`, so many seconds after it has begun. */
+  onward(then: Onward): (s: number) => Pose {
+    const path = smoothWay(then.path), long = polyLength(path), secs = (then.to - then.from) * this.secs;
+    return (s) => {
+      const f = then.law(clamp(s, 0, secs)) / Math.max(1e-6, long);
+      return { ...(f > 1 ? add(path.at(-1)!, scale(norm(sub(path.at(-1)!, path.at(-2)!)), (f - 1) * long)) : polyAt(path, f)), a: then.aim ? then.aim.by * smooth(clamp(f / Math.max(0.05, then.aim.in), 0, 1)) + (then.turn ?? 0) * clamp((f - then.aim.out) / (1 - then.aim.out), 0, 1) : (then.turn ?? 0) * f };
+    };
+  }
+
+  /** CompileOptions.magnet: how things that are knocked along `path` go and turn, over `secs` seconds, and when they are knocked (forces.ts, buffeted). */
+  tumbling(ids: string[], path: Vec[], secs: number, turn: number, tau?: number[]): { pose: (s: number) => Pose; at: number[] } {
+    const rng = new Rng(`tumble ${[...ids].sort()[0]} ${this.A.index}`);
+    const legs = path.slice(1).map((p, i) => dist(p, path[i]));
+    // (A longer run took a harder knock: it takes longer, but not in proportion. After the last one there is time to come to rest.)
+    const share = legs.map((l, i) => Math.sqrt(l + 4) * (i === legs.length - 1 ? 1.5 : 1)), sum = share.reduce((m, x) => m + x, 0);
+    const at = [0];
+    for (const x of share) at.push(at[at.length - 1] + (x / sum) * secs);
+    const wide = this.breadth(ids);
+    const spins = legs.map((l) => (ids.length < 2 ? 0 : (rng.next() < 0.5 ? -1 : 1) * clamp((rng.range(0.25, 0.5) * l) / wide, 0.2, 1.5)));
+    return { pose: buffeted(path, at, tau ?? legs.map((_, i) => clamp(0.58 * (at[i + 1] - at[i]), 0.16, 0.56)), turn, spins), at };
+  }
+
+  /** How far from its middle the weight of a body lies, px (its radius of gyration, and a little: nothing spins like a top). */
+  breadth(ids: string[]): number {
+    const atoms = ids.map((id) => this.w.atoms.get(id)!);
+    const W = atoms.reduce((s, a) => s + weightOf(a.el), 0);
+    const c = atoms.reduce((s, a) => add(s, scale(a, weightOf(a.el) / W)), { x: 0, y: 0 });
+    return 8 + Math.sqrt(atoms.reduce((s, a) => s + (weightOf(a.el) / W) * dist(a, c) ** 2, 0));
+  }
+
+  /** Move a set of atoms as one body, from now on, as `pose` has it (seconds since t0 → where its `pivot` is, and how far it has turned). */
+  tumble(ids: string[], pivot: Vec, pose: (s: number) => Pose, t0: number, t1: number): void {
+    const N = Math.max(60, Math.round((t1 - t0) * this.secs * 90));
+    const way = Array.from({ length: N + 1 }, (_, i) => pose(((i / N) * (t1 - t0)) * this.secs));
+    for (const id of ids) {
+      const a = this.w.atoms.get(id)!, off = sub(a, pivot), tr = this.A.tracks.get(id);
+      if (!tr) {
+        if (t0 > 0) this.pushKf(id, { t: 0, x: a.x, y: a.y });
+      } else if (tr[tr.length - 1].t < t0) this.pushKf(id, { t: t0, x: tr[tr.length - 1].x, y: tr[tr.length - 1].y });
+      way.forEach((p, i) => {
+        if (i === 0 && this.A.tracks.get(id)?.length && this.A.tracks.get(id)!.at(-1)!.t >= t0) return;
+        this.pushKf(id, { t: t0 + ((t1 - t0) * i) / N, ...add(p, rotate(off, p.a)) });
+      });
+      Object.assign(a, add(way[N], rotate(off, way[N].a)));
+    }
   }
   /** What swims in this step, and from when to when (jostle). */
   swims: { ids: string[]; from: number; to: number }[] = [];
@@ -1449,7 +1563,7 @@ class Ctx {
       const b = this.roomFor(now, reach);
       const over = (q: Vec) => Math.max(0, b.x0 - q.x, q.x - b.x1) + Math.max(0, b.y0 - q.y, q.y - b.y1);
       return over(p) - over(now);
-    });
+    }, this.magnet ? 240 : undefined);
     swim.forEach((s, i) => s.ids.forEach((id) => {
       for (const kf of this.A.tracks.get(id)!) {
         const d = off[i](kf.t);
@@ -1477,8 +1591,10 @@ class Ctx {
       });
       return { x, y };
     };
+    // (magnet: one that is on its way already is not struck besides; and a blow is one swing, not the trembling of a spring.)
+    if (this.magnet && this.thrownOff.has(atoms[0].id)) return;
     const secs = this.A.duration;
-    const end = Math.min(1, hit + 0.62 / secs);
+    const end = Math.min(1, hit + (this.magnet ? 0.8 : 0.62) / secs);
     const c0 = centre(hit);
     const K2 = 90 + atoms.reduce((s, a, i) => { const p = readers[i](hit); return s + (weightOf(a.el) / W) * ((p.x - c0.x) ** 2 + (p.y - c0.y) ** 2); }, 0);
     const amp = 7 * strength * Math.pow(2.4 / (1 + W), 0.6);
@@ -1487,10 +1603,17 @@ class Ctx {
     const beat = 20 / Math.sqrt(1 + W / 14);
     const ring = (t: number): number => {
       const x = (t - hit) / (end - hit);
+      if (this.magnet && x > 0 && x < 1) {
+        const s = (this.clock(t) - this.clock(hit)) / (0.085 * Math.sqrt(1 + W / 14));
+        return s * Math.exp(1 - s) * (1 - x);
+      }
       return x <= 0 || x >= 1 ? 0 : Math.exp((-(t - hit) * secs) / 0.13) * Math.sin(beat * (t - hit) * secs) * (1 - x);
     };
     const N = 90;
     const grid = Array.from({ length: N + 1 }, (_, i) => hit + ((end - hit) * i) / N);
+    // (In the stretch that is shown slowly, finely.)
+    if (this.magnet && this.slowEnd > hit) grid.push(...Array.from({ length: 60 }, (_, i) => hit + ((this.slowEnd - hit) * (i + 0.5)) / 60));
+    grid.sort((p, q) => p - q);
     const middle = reader(grid.map((t) => ({ t, ...centre(t) })), c0);
     for (const a of atoms) {
       const tr = this.A.tracks.get(a.id) ?? [{ t: 0, x: a.x, y: a.y }];
@@ -1510,6 +1633,9 @@ class Ctx {
     const A = this.A;
     const fixed = new Set([...this.w.crystals.values()].flat());
     const heavy = [...this.w.atoms.values()].filter((a) => !a.gone);
+    // (magnet: by the time that is seen: what goes slowly in the slow stretch drags nothing after it.)
+    const seen = this.magnet && A.slow?.length ? seenTime(A) : null, all = seen ? seen.at(1) : A.duration;
+    const when = seen ? (u: number) => seen.back(u * all) : (u: number) => u, back = seen ? (t: number) => seen.at(t) / all : (t: number) => t;
     const held = (w: World, id: string, own: Set<string>): boolean => {
       const at = w.atoms.get(id)!;
       return heavy.some((o) => {
@@ -1519,7 +1645,7 @@ class Ctx {
       });
     };
     for (const [id, at] of this.w.atoms) {
-      if (at.el !== 'H' || fixed.has(id) || not(id)) continue;
+      if (at.el !== 'H' || fixed.has(id) || not(id) || (this.magnet && this.thrownOff.has(id))) continue;
       const was = before.atoms.has(id) ? neighbors(before, id) : [], now = neighbors(this.w, id);
       if (was.length !== 1 || now.length !== 1 || was[0].id !== now[0].id) continue;
       const parent = now[0].id;
@@ -1529,14 +1655,15 @@ class Ctx {
       // (What it is held to, or is drawn against, does not let it swing.)
       if (held(before, id, new Set([...component(before, id)])) || held(this.w, id, own)) continue;
       const P0 = before.atoms.get(parent)!;
-      const swing = wagged(reader(pt, P0), reader(tr, at), A.duration);
+      const [byParent, byOwn] = [reader(pt, P0), reader(tr, at)];
+      const swing = wagged((u) => byParent(when(u)), (u) => byOwn(when(u)), all);
       if (!swing) continue;
       const n = swing.length - 1;
-      const times = [...new Set([...tr.map((k) => k.t), ...Array.from({ length: Math.ceil(n / 3) + 1 }, (_, i) => Math.min(1, (i * 3) / n))])].sort((p, q) => p - q);
+      const times = [...new Set([...tr.map((k) => k.t), ...Array.from({ length: Math.ceil(n / 3) + 1 }, (_, i) => when(Math.min(1, (i * 3) / n)))])].sort((p, q) => p - q);
       const p = reader(pt, P0), c = reader(tr, at);
       A.tracks.set(id, times.map((t) => {
         const o = { ...p(t) }, q = c(t);
-        const x = t * n, i = Math.min(n - 1, Math.floor(x));
+        const x = clamp(back(t), 0, 1) * n, i = Math.min(n - 1, Math.floor(x));
         return { t, ...add({ x: o.x, y: o.y }, rotate(sub(q, o), lerp(swing[i], swing[i + 1], x - i))) };
       }));
     }
@@ -1570,7 +1697,7 @@ class Ctx {
    * straight way (what is being gone to, `own`, does not count).
    */
   openWay(from: Vec, outside: Vec, goal: Vec, own: Set<string>): Vec[] {
-    const all = [...this.w.atoms.values()].filter((a) => !a.crowd && !a.gone);
+    const all = this.standing(own);
     outside = { x: clamp(outside.x, 26, this.stage.width - 26), y: clamp(outside.y, 26, this.stage.height - 26) };
     const side = perp(norm(sub(outside, from)));
     let best = [from, outside, goal], least = Infinity;
@@ -1585,6 +1712,116 @@ class Ctx {
       if (cost < least - 1e-6) [best, least] = [path, cost];
     }
     return best;
+  }
+
+  /** CompileOptions.magnet: water that is drawn to `comp`, all of it at once (forces.ts, gathered). Times are parts of the step. */
+  /** (`choosy`: only what gets there in time and in nobody's way. Gives those that come.) */
+  drawWater(comp: string[], waters: { ids: string[]; pose: { pivot: Vec; goal: Vec; rot: number }; u: Vec; t0: number; t1: number }[], choosy = false): string[][] {
+    if (!waters.length) return [];
+    const from = Math.min(...waters.map((w) => w.t0)), to = Math.max(...waters.map((w) => w.t1));
+    const all: (typeof this.draws)[number] = { comp, from, to, waters: waters.map((w) => ({
+      ids: w.ids, off: w.ids.map((id) => sub(this.w.atoms.get(id)!, w.pose.pivot)), path: this.inward(w.pose.pivot, w.pose.goal, w.u, comp), turn: w.pose.rot, side: angleOf(w.u), t0: w.t0, t1: w.t1,
+    })) };
+    this.firstHit = Math.min(this.firstHit, lerp(from, to, PULL_MEET));
+    this.waterDrawn(all, true, choosy);
+    if (all.waters.length) this.draws.push(all);
+    return all.waters.map((w) => w.ids);
+  }
+  /** (magnet) The water that is drawn to something in this step, and how it goes (drawWater). */
+  draws: { comp: string[]; from: number; to: number; waters: { ids: string[]; off: Vec[]; path: Vec[]; turn: number; side: number; t0: number; t1: number }[] }[] = [];
+
+  /** The way of water that is drawn (forces.ts, gathered). `first`: not only over again, from where it has been pushed to since. */
+  waterDrawn(draw: (typeof this.draws)[number], first: boolean, choosy = false): void {
+    const { comp, from, to, waters } = draw, A = this.A, mine = new Set(waters.flatMap((w) => w.ids));
+    const drift = new Set(this.adrift().flat()), secs = (to - from) * this.secs;
+    const things = [...this.w.atoms.values()].filter((a) => !a.gone && !mine.has(a.id) && !drift.has(a.id)).map((a) => {
+      const read = reader(A.tracks.get(a.id), { x: a.x, y: a.y });
+      return { r: element(a.el).r, read: (s: number) => read(from + s / this.secs), still: !A.tracks.get(a.id)?.length };
+    });
+    const lead = this.w.atoms.get(anchorOf(this.w, comp))!, way = reader(A.tracks.get(lead.id), { x: lead.x, y: lead.y }), rest = way(to);
+    const end = { x: rest.x, y: rest.y };
+    const come = (swaps: boolean, side: number) => gathered(waters.map((w) => ({
+      off: w.off, r: w.ids.map((id) => element(this.w.atoms.get(id)!.el).r),
+      path: w.path, turn: w.turn, from: (w.t0 - from) * this.secs, to: (w.t1 - from) * this.secs, side: w.side,
+    })), (s) => { const p = way(from + s / this.secs); return { x: p.x - end.x, y: p.y - end.y }; }, things, secs, comp.length === 1 ? end : null, swaps, side);
+    // (If they get into each other's way they go round on the other side, or each to its own place.)
+    let best = come(first, 0);
+    for (const [swaps, side] of [[first, 1], [first, -1], ...(first ? [[false, 0], [false, 1], [false, -1]] as const : [])] as const) {
+      if (best.mess < 40) break;
+      const other = come(swaps, side);
+      if (other.mess < 0.7 * best.mess) best = other;
+    }
+    if (choosy) {
+      const worst = best.amiss.reduce((m, x, i) => (x > best.amiss[m] ? i : m), 0);
+      if (best.amiss[worst] > 40) {
+        waters.splice(worst, 1);
+        if (waters.length) this.waterDrawn(draw, first, true);
+        return;
+      }
+    }
+    const { poses } = best;
+    if (!first) {
+      waters.forEach((w, g) => w.ids.forEach((id, i) => {
+        const tr = A.tracks.get(id)!, N = poses[g].length - 1;
+        A.tracks.set(id, [...tr.filter((k) => k.t < from - 1e-6), ...poses[g].map((p, n) => ({ t: lerp(from, to, n / N), ...add(p, rotate(w.off[i], p.a)) })), ...tr.filter((k) => k.t > to + 1e-6)]);
+      }));
+      return;
+    }
+    waters.forEach((w, g) => {
+      const N = poses[g].length - 1;
+      if (best.place[g] !== g) {
+        // (It has taken another's place.)
+        const { at, side } = best.ends[g];
+        [w.path, w.turn, w.side] = [this.inward(w.path[0], at, fromAngle(side), comp), at.a, side];
+      }
+      for (const id of w.ids) {
+        const at = this.w.atoms.get(id)!, off = w.off[w.ids.indexOf(id)], tr = A.tracks.get(id), here = tr?.[tr.length - 1] ?? { x: at.x, y: at.y };
+        if (!tr) this.pushKf(id, { t: 0, x: here.x, y: here.y });
+        if (from > 0) this.pushKf(id, { t: from, x: here.x, y: here.y });
+        poses[g].forEach((p, i) => {
+          if (!i) return;
+          const q = add(p, rotate(off, p.a));
+          this.pushKf(id, { t: lerp(from, to, i / N), x: q.x, y: q.y });
+        });
+        const fin = add(poses[g][N], rotate(off, poses[g][N].a));
+        at.x = fin.x;
+        at.y = fin.y;
+      }
+    });
+  }
+
+  /** Which of the water goes to which place, so that no two have to pass each other: the least of all their ways, squared. */
+  shared(waters: string[][], targets: { pos: Vec; u: Vec; mode: 'O' | 'H' }[]): string[][] {
+    if (waters.length !== targets.length || waters.length > 6) return waters;
+    const cost = waters.map((w) => targets.map((tg) => { const p = this.waterPose(w, tg); return dist(p.pivot, p.goal) ** 2; }));
+    let best = waters.map((_, i) => i), least = Infinity;
+    const go = (order: number[], sum: number) => {
+      if (sum >= least) return;
+      if (order.length === waters.length) { best = order; least = sum; return; }
+      for (let w = 0; w < waters.length; w++) if (!order.includes(w)) go([...order, w], sum + cost[w][order.length]);
+    };
+    go([], 0);
+    return best.map((w) => waters[w]);
+  }
+
+  /** What water that is drawn somewhere has to go round: all but the water that is free; (magnet) also what an ion holds round it. */
+  standing(but: Set<string>): Atom[] {
+    const held = new Set<string>();
+    if (this.magnet) for (const l of this.w.attached.values()) for (const id of l) if (this.w.atoms.has(id)) for (const x of component(this.w, id)) held.add(x);
+    return [...this.w.atoms.values()].filter((a) => !a.gone && (!a.crowd || (held.has(a.id) && !but.has(a.id))));
+  }
+
+  /** CompileOptions.magnet: straight to where it is drawn, unless something stands there: then round it, and in along `u` from outside. */
+  inward(from: Vec, goal: Vec, u: Vec, own: string[]): Vec[] {
+    const mine = new Set(own), all = this.standing(mine);
+    const free = Array.from({ length: 21 }, (_, i) => i / 20).every((f) => all.every((a) => {
+      const p = lerpV(from, goal, f);
+      return dist(a, p) > element(a.el).r + 19 || dist(a, p) > dist(a, from) - 1 || (mine.has(a.id) && dist(a, p) >= dist(a, goal) - 2);
+    }));
+    if (free) return [from, goal];
+    // (Not far round about to where it is all but there already: it is pushed past what is in its way.)
+    const round = smoothWay(this.openWay(from, add(goal, scale(u, 42)), goal, mine));
+    return polyLength(round) > 2.2 * dist(from, goal) + 50 ? [from, goal] : round;
   }
 
   /** CompileOptions.weight: is this molecule of the background, and nothing has a hold of it? */
@@ -1603,6 +1840,13 @@ class Ctx {
     if (st.surfaceY !== undefined) {
       if (p.y > st.surfaceY) b.y0 = st.surfaceY + 16;
       else b.y1 = st.surfaceY - 16;
+    }
+    // (What is between two electrodes stays between them.)
+    if (this.magnet && st.battery && p.x > st.battery.anodeFace && p.x < st.battery.cathodeFace) {
+      b.x0 = Math.max(b.x0, st.battery.anodeFace + reach + 4);
+      b.x1 = Math.min(b.x1, st.battery.cathodeFace - reach - 4);
+      b.y0 = Math.max(b.y0, st.battery.top + reach);
+      b.y1 = Math.min(b.y1, st.battery.bottom - reach);
     }
     const mb = st.membrane;
     if (mb) {
@@ -1624,12 +1868,18 @@ class Ctx {
   /** CompileOptions.weight: the water about gives way to all that moves in this step (body.ts, yielded). */
   giveWay(): Set<string> {
     const A = this.A;
-    const water = [...this.adrift(), ...this.bystanders()];
+    const free = [...this.adrift(), ...this.bystanders()];
+    // (magnet: water that something will draw to it later in the step stands about like the rest until then.)
+    const later = this.magnet ? this.drawnLater() : [], water = [...free, ...later.map((l) => l.ids)];
     const out = new Set<string>();
     if (!water.length) return out;
-    const mine = new Set(water.flat());
+    const mine = new Set(free.flat());
     const disc = (a: Atom): Disc => ({ id: a.id, el: a.el, x: a.x, y: a.y });
-    const others: Parameters<typeof yielded>[0]['others'] = [...this.w.atoms.values()].filter((a) => !mine.has(a.id) && !a.gone).map((a) => ({ disc: disc(a), track: A.tracks.get(a.id) }));
+    for (const l of later) l.start = l.ids.map((id) => ({ ...disc(this.w.atoms.get(id)!), ...trackPos(A.tracks.get(id)!, 0) }));
+    const others: Parameters<typeof yielded>[0]['others'] = [...this.w.atoms.values()].filter((a) => !mine.has(a.id) && (!a.gone || (this.magnet && A.tracks.get(a.id)?.length && A.before.atoms.has(a.id) && !A.before.atoms.get(a.id)!.gone))).map((a) => {
+      const l = later.find((x) => x.ids.includes(a.id)), r = element(a.el).r;
+      return { disc: disc(a), track: A.tracks.get(a.id), ...(l ? { size: (t: number) => (t < l.from ? 0 : r) } : {}) };
+    });
     // A bubble pushes the water off as it grows, and goes up through it; once it has burst there is nothing there.
     A.bubbles.forEach((b, i) => {
       const at = (t: number) => clamp((t - b.t0) / (b.t1 - b.t0), 0, 1);
@@ -1639,19 +1889,91 @@ class Ctx {
         size: (t) => (t >= b.t1 ? 0 : 6 + (b.r - 6) * clamp(at(t) / 0.3, 0, 1)),
       });
     });
-    const got = yielded({
-      water: water.map((c) => c.map((id) => disc(this.w.atoms.get(id)!))),
+    const pushed = (stay: typeof later) => yielded({
+      water: [...free.map((c) => c.map((id) => disc(this.w.atoms.get(id)!))), ...stay.map((l) => l.start)],
+      ...(stay.length ? { until: [...free.map(() => undefined), ...stay.map((l) => l.from)], till: Math.max(...stay.map((l) => l.from)) } : {}),
       others,
       secs: A.duration,
       knocks: this.knocks,
       box: (p, reach) => this.roomFor(p, reach),
+      ...(this.magnet ? { charges: this.chargesIn(), walls: this.stage.membrane ? this.w.proteins.filter((p) => p.kind === 'synthase').map((p) => pressOf(p.x, this.stage.membrane!).box) : [] } : {}),
     });
+    let got = pushed(later);
+    const again = new Set<(typeof this.draws)[number]>();
+    for (const l of later) {
+      const g = got.find((x) => x.ids[0] === l.ids[0]);
+      if (!g) continue;
+      // From where it has been pushed to it goes over into its own way.
+      const was = l.ids.map((id) => trackPos(A.tracks.get(id)!, l.from)), is = l.ids.map((id) => trackPos(g.tracks.get(id)!, l.from));
+      const mid = (p: Vec[]) => scale(p.reduce((s, q) => add(s, q), { x: 0, y: 0 }), 1 / p.length), by = sub(mid(is), mid(was));
+      const turn = l.ids.length > 1 ? signedAng(angleOf(sub(was[1], was[0])), angleOf(sub(is[1], is[0]))) : 0, over = Math.max(0.35 / A.duration, 0.75 * (l.to - l.from));
+      const own = l.ids.map((id) => A.tracks.get(id)!), times = own[0].map((k) => k.t).filter((t) => t > l.from + 1e-6);
+      l.ids.forEach((id, i) => {
+        const tr = g.tracks.get(id)!.filter((k) => k.t < l.from - 1e-6);
+        tr.push({ t: l.from, x: is[i].x, y: is[i].y });
+        for (const t of times) {
+          const c = mid(own.map((o) => trackPos(o, t))), f = 1 - smooth(clamp((t - l.from) / over, 0, 1));
+          const p = add(add(c, rotate(sub(trackPos(own[i], t), c), turn * f)), scale(by, f));
+          tr.push({ t, x: p.x, y: p.y });
+        }
+        l.done.set(id, tr);
+      });
+      const draw = this.draws.find((d) => d.waters.some((w) => w.ids[0] === l.ids[0])), w = draw?.waters.find((x) => x.ids[0] === l.ids[0]);
+      for (const [id, tr] of l.done) A.tracks.set(id, w ? [...tr.filter((k) => k.t <= draw!.from), ...own[l.ids.indexOf(id)].filter((k) => k.t > draw!.from)] : tr);
+      if (!w) continue;
+      // Its way to what draws it begins from there.
+      const now = w.ids.map((id) => trackPos(A.tracks.get(id)!, draw!.from - 1e-6)), a = w.ids.length > 1 ? signedAng(angleOf(sub(w.off[1], w.off[0])), angleOf(sub(now[1], now[0]))) : 0;
+      w.off = w.off.map((o) => rotate(o, a));
+      w.turn = Math.atan2(Math.sin(w.turn - a), Math.cos(w.turn - a));
+      const pivot = sub(now[0], w.off[0]), rest = (i: number) => dist(pivot, w.path[i]) + polyLength(w.path.slice(i));
+      const on = w.path.map((_, i) => i).slice(1).reduce((m, i) => (rest(i) < rest(m) - 0.5 ? i : m), w.path.length - 1);
+      w.path = [pivot, ...w.path.slice(on)];
+      again.add(draw!);
+    }
+    for (const d of again) this.waterDrawn(d, false);
+    if (later.length) {
+      // (And now all the rest, which has seen where these go.)
+      for (const o of others) if (this.w.atoms.has(o.disc.id)) [o.track, o.size] = [A.tracks.get(o.disc.id), undefined];
+      got = pushed([]);
+    }
     for (const { ids, tracks } of got) for (const id of ids) {
       const tr = tracks.get(id)!;
       A.tracks.set(id, tr);
       const last = tr[tr.length - 1];
       Object.assign(this.w.atoms.get(id)!, { x: last.x, y: last.y });
       out.add(id);
+    }
+    return out;
+  }
+
+  /** (magnet) Free water that is drawn somewhere later in this step: from when, and till when it is on its way. */
+  drawnLater(): { ids: string[]; from: number; to: number; start: Disc[]; done: Map<string, Keyframe[]> }[] {
+    const A = this.A, held = new Set<string>();
+    for (const l of A.before.attached.values()) for (const id of l) if (A.before.atoms.has(id)) for (const x of component(A.before, id)) held.add(x);
+    return allComponents(this.w).flatMap((ids) => {
+      if (!this.w.atoms.get(ids[0])!.crowd || formulaOf(this.w, ids) !== 'H2O') return [];
+      if (ids.some((id) => held.has(id) || A.appear.has(id) || !A.before.atoms.has(id) || !(A.tracks.get(id)?.length) || this.w.atoms.get(id)!.gone)) return [];
+      let from = 1, to = 0;
+      for (const id of ids) {
+        const tr = A.tracks.get(id)!, i = tr.findIndex((k) => dist(k, tr[0]) > 0.05);
+        let j = tr.length - 1;
+        while (j > 0 && dist(tr[j], tr[tr.length - 1]) <= 0.5) j--;
+        if (i > 0) from = Math.min(from, tr[i - 1].t);
+        else if (i === 0) from = 0;
+        to = Math.max(to, tr[j].t);
+      }
+      from = Math.min(from, this.draws.find((d) => d.waters.some((w) => w.ids[0] === ids[0]))?.from ?? 1);
+      return from * A.duration > 0.2 && from < 1 ? [{ ids, from, to: Math.max(to, from), start: [], done: new Map() }] : [];
+    });
+  }
+
+  /** (magnet) The charges in this step that turn the water round about: whose they are, and how large, as time goes by. */
+  chargesIn(): Map<string, (t: number) => number> {
+    const out = new Map<string, (t: number) => number>(), A = this.A, at = A.strike ?? A.phase?.b1 ?? 0;
+    for (const [id, a] of this.w.atoms) {
+      if (a.crowd || a.gone) continue;
+      const was = A.before.atoms.get(id), q0 = was && !was.crowd ? formalCharge(A.before, was) : 0, q1 = formalCharge(this.w, a);
+      if (q0 || q1) out.set(id, (t) => (t < at ? q0 : q1));
     }
     return out;
   }
@@ -2542,7 +2864,7 @@ class Ctx {
    * `still`: the body itself stays where it is (`shape` gives where its atoms are, not only how
    * they lie to each other). `span`: the part of the step this takes, from its start.
    */
-  gather(ids: string[], shape: (k: number, f: number) => Map<string, Vec>, c1: Vec, law: (u: number) => number, weight: number,
+  gather(ids: string[], shape: (k: number, f: number) => Map<string, Vec>, c1: Vec, law: { come: Pace; face: Pace }, weight: number,
     still = false, span = 1): void {
     const rng = new Rng(`mill ${[...ids].sort()[0]} ${this.A.index}`);
     const wave = () => {
@@ -2550,18 +2872,19 @@ class Ctx {
       return (u: number) => parts.reduce((sum, q) => sum + q.a * Math.sin(2 * Math.PI * q.v * u + q.p), 0) / 1.6;
     };
     const nx = wave(), ny = wave(), na = wave();
-    const amp = clamp(MILL / Math.sqrt(weight), 1.5, MILL);
-    const wob = ids.length > 1 ? clamp(0.12 / Math.sqrt(weight), 0.03, 0.12) : 0;
+    // (magnet: it swings to what draws it like the needle of a compass, and does not mill about besides.)
+    const amp = this.magnet ? 0 : clamp(MILL / Math.sqrt(weight), 1.5, MILL);
+    const wob = ids.length > 1 && !this.magnet ? clamp(0.12 / Math.sqrt(weight), 0.03, 0.12) : 0;
     const mid = (S: Map<string, Vec>) => centroid(ids.map((id) => S.get(id)!));
     const c0 = mid(shape(0, 0));
-    const N = 240;
+    const N = this.magnet ? 360 : 240;
     const tracks = new Map<string, Keyframe[]>(ids.map((id) => [id, []]));
     for (let i = 0; i <= N; i++) {
       const u = i / N;
-      const f = law(u);
+      const f = law.come(u);
       // The milling dies down as the pull takes hold; nothing mills once the two have met.
       const loose = still ? 0 : smooth(clamp(u / 0.12, 0, 1)) * Math.pow(clamp(1 - f, 0, 1), 0.7);
-      const S = shape(smooth(clamp(u / TURNED_BY, 0, 1)), clamp(f, 0, 1));
+      const S = shape(law.face(u), clamp(f, 0, 1));
       const m = mid(S);
       const c = still ? m : add(lerpV(c0, c1, f), { x: amp * loose * nx(u), y: amp * loose * ny(u) });
       const a = wob * loose * na(u);
@@ -2625,7 +2948,7 @@ class Ctx {
     let cT1 = mutual ? add(cT0, scale(e, closing * clamp(wM / (wM + wT), 0.2, 0.8))) : fin.cT;
     let cM1 = add(cT1, fin.V);
     const r0 = dist(first.get(mover)!, first.get(target)!);
-    const law = drawn(Math.abs(closing));
+    const law = this.meeting(Math.abs(closing), this.secs);
     // What stands where the comer comes in gives way as far as it has come near.
     const from = Math.min(r0, gap + 70);
     const given = (f: number) => (from - gap < 1 ? 1 : smooth(clamp((from - lerp(r0, gap, f)) / (from - gap), 0, 1)));
@@ -2643,7 +2966,7 @@ class Ctx {
     const hits = (off: Vec): boolean => {
       for (let i = 1; i <= 16; i++) {
         const u = (PULL_MEET * i) / 16;
-        const f = clamp(law(u), 0, 1), k = smooth(clamp(u / TURNED_BY, 0, 1));
+        const f = clamp(law.come(u), 0, 1), k = law.face(u);
         const parts: [string[], Map<string, Vec>, Vec, Vec][] = [[ids, shapeM(k), cM0, add(cM1, off)]];
         if (mutual) parts.push([body, shapeT(k, f), cT0, add(cT1, off)]);
         for (const [list, S, a0, a1] of parts) {
@@ -2834,7 +3157,7 @@ class Ctx {
     const w1 = weigh(ids1), w2 = weigh(ids2);
     const closing = dist(c10, c20) - Math.hypot(fin.V.x, fin.V.y);
     const c11 = add(c10, scale(e, closing * clamp(w2 / (w1 + w2), 0.2, 0.8)));
-    const law = drawn(Math.abs(closing));
+    const law = this.meeting(Math.abs(closing), this.secs);
     this.gather(ids1, (k) => posed(fin.ops1, ids1, k), c11, law, w1);
     this.gather(ids2, (k) => posed(fin.ops2, ids2, k), add(c11, fin.V), law, w2);
     return true;
@@ -3116,16 +3439,38 @@ class Ctx {
   }
 
   /** Bring solvent molecules around a solute; returns the anchors of the shell. */
-  hydrate(comp: string[], t0: number, t1: number, n?: number): string[] {
-    const targets = this.clack ? this.clearTargets(comp, n) : this.shellTargets(comp, n);
+  hydrate(comp: string[], t0: number, t1: number, n?: number, more = false): string[] {
+    let targets = this.clack ? this.clearTargets(comp, n) : this.shellTargets(comp, n);
+    // (`more`: to what is round it already, only where there is room for another.)
+    if (more) {
+      const own = new Set(comp), there = [...this.w.atoms.values()].filter((a) => !a.gone && !own.has(a.id) && (!a.crowd || [...this.w.attached.values()].flat().some((id) => this.w.atoms.has(id) && component(this.w, id).includes(a.id))));
+      // (From when it gets there on, wherever the two are by then.)
+      const lead = this.w.atoms.get(anchorOf(this.w, comp))!, way = reader(this.A.tracks.get(lead.id), lead), when = Array.from({ length: 7 }, (_, i) => lerp(t1, 1, i / 6));
+      const by = when.map((t) => sub(way(t), lead));
+      const ways = there.map((a) => { const read = reader(this.A.tracks.get(a.id), a); return { r: element(a.el).r, at: when.map((t) => ({ ...read(t) })) }; });
+      targets = targets.filter((tg) => {
+        const O = tg.mode === 'O' ? tg.pos : add(tg.pos, scale(tg.u, bondLength('O', 'H')));
+        return ways.every((a) => a.at.every((p, i) => dist(p, add(O, by[i])) > a.r + 27));
+      });
+    }
     if (!targets.length) return [];
-    const pool = this.freeSolvent();
+    // (magnet: only from the same water, not from the other beaker.)
+    const home = (p: Vec) => { const off = (r: Region) => Math.hypot(Math.max(r.x - p.x, 0, p.x - r.x - r.w), Math.max(r.y - p.y, 0, p.y - r.y - r.h)); return Object.values(this.stage.regions).reduce((a, b) => (off(b) < off(a) ? b : a)); };
+    const pool = this.magnet && this.stage.electrodes ? this.freeSolvent().filter((c) => home(centerOf(this.w, c)) === home(centerOf(this.w, comp))) : this.freeSolvent();
     // Pair places and water molecules shortest first, so that their paths do not cross.
     const pairs: { ti: number; wi: number; d: number }[] = [];
     targets.forEach((tg, ti) =>
       pool.forEach((c, wi) => {
-        const d = dist(centerOf(this.w, c), tg.pos);
-        if (d <= 420) pairs.push({ ti, wi, d });
+        let d = dist(centerOf(this.w, c), tg.pos);
+        // (`more`: only what is near enough to be there in time without a rush.)
+        if (d > (more ? Math.min(420, 125 * (t1 - t0) * this.secs) : 420)) return;
+        // (magnet: by the way that it has to go.)
+        if (this.magnet) {
+          const pose = this.waterPose(c, tg), path = this.inward(pose.pivot, pose.goal, tg.u, comp);
+          if (path.length > 2) d = polyLength(path) + 50;
+          if (more && d > 150 * (t1 - t0) * this.secs) return;
+        }
+        pairs.push({ ti, wi, d });
       }),
     );
     pairs.sort((p, q) => p.d - q.d);
@@ -3140,6 +3485,26 @@ class Ctx {
     const order = targets.map((_, ti) => ti).sort((p, q) => (byTarget.get(p)?.d ?? 999) - (byTarget.get(q)?.d ?? 999));
     const span = t1 - t0;
     const shell: string[] = [];
+    if (more) targets = targets.filter((_, ti) => byTarget.has(ti));
+    if (more && !targets.length) return [];
+    if (this.magnet) {
+      const got = [...byTarget].sort(([p], [q]) => p - q).map(([, x]) => x);
+      if (more) got.forEach((x, i) => byTarget.set(i, x));
+      const come = targets.map((tg, ti) => {
+        const got = byTarget.get(ti);
+        if (got) return pool[got.wi];
+        const water = this.spawn('H2O', this.autoName('~H2O'), true, add(tg.pos, scale(tg.u, 140)), this.rng.range(0, 6.28));
+        for (const id of water) this.A.appear.add(id);
+        return water;
+      });
+      const waters = this.shared(come, targets).map((ids, i) => ({ ids, pose: this.waterPose(ids, targets[i]), u: targets[i].u, t0, t1 }));
+      const far = Math.max(...waters.map((w) => dist(w.pose.pivot, w.pose.goal)), 1);
+      for (const w of waters) w.t1 = t0 + span * (0.7 + 0.3 * (dist(w.pose.pivot, w.pose.goal) / far));
+      shell.push(...this.drawWater(comp, waters, more).map((ids) => anchorOf(this.w, ids)));
+      const key = anchorOf(this.w, comp);
+      this.w.attached.set(key, [...(this.w.attached.get(key) ?? []), ...shell]);
+      return shell;
+    }
     order.forEach((ti, i) => {
       const tg = targets[ti];
       const got = byTarget.get(ti);
@@ -3156,7 +3521,7 @@ class Ctx {
       const pose = this.waterPose(water, tg);
       // Come in from outside the shell along its own direction, not across the ion.
       const outside = add(pose.goal, scale(tg.u, 60));
-      const path = this.weight ? this.openWay(pose.pivot, outside, pose.goal, new Set(comp)) : [pose.pivot, outside, pose.goal];
+      const path = this.magnet ? this.inward(pose.pivot, pose.goal, tg.u, comp) : this.weight ? this.openWay(pose.pivot, outside, pose.goal, new Set(comp)) : [pose.pivot, outside, pose.goal];
       this.moveGroup(water, pose.pivot, path, pose.rot, s0, s1, 1, 'pull');
       shell.push(anchorOf(this.w, water));
     });
@@ -3286,7 +3651,17 @@ class Ctx {
     const c = centerOf(this.w, comp);
     const air = this.stage.regions.air;
     const goal = { x: clamp(c.x + this.rng.range(-160, 160), air.x + 40, air.x + air.w - 40), y: this.rng.range(air.y + 40, S - 90) };
-    if (this.weight) {
+    if (this.magnet) {
+      // The water below knocks it about, and up; the last blow takes it out through the surface, and there is hardly anything in the air to stop it.
+      const out = { x: c.x + clamp((goal.x - c.x) * 0.15, -18, 18), y: Math.min(c.y, S + 20) }, deep = c.y - out.y;
+      const side = this.rng.next() < 0.5 ? -1 : 1, bob = { x: lerp(c.x, out.x, 0.5) + side * clamp(deep * 0.25, 7, 16), y: lerp(c.y, out.y, 0.45) + 2 };
+      const path = [c, bob, out, goal], at = [0, 0.3 + deep / 260, 0.62 + deep / 130], from = 0.04;
+      const secs = (0.97 - from) * this.secs, air = clamp(dist(out, goal) / 330, 0.4, 0.42 * (secs - at[2]));
+      const r = Math.max(...comp.map((id) => dist(this.w.atoms.get(id)!, c) + element(this.w.atoms.get(id)!.el).r)), wide = this.breadth(comp);
+      const turn = side * this.rng.range(1.5, 2.9);
+      this.tumble(comp, c, buffeted(path, [...at, secs], [0.18, 0.2, air], turn, [-side * 0.5, side * 0.35, clamp((side * 0.3 * dist(out, goal)) / wide, -2.2, 2.2)]), from, 0.97);
+      at.forEach((s, i) => this.knocks.push({ t: from + s / this.secs, at: path[i], dir: norm(sub(path[i + 1], path[i])), r }));
+    } else if (this.weight) {
       // The water below holds it until it is hit hard enough from there; then it is out, straight through the air.
       const out = { x: c.x + clamp((goal.x - c.x) * 0.2, -22, 22), y: S - 34 };
       const r = Math.max(...comp.map((id) => dist(this.w.atoms.get(id)!, c) + element(this.w.atoms.get(id)!.el).r));
@@ -3344,9 +3719,9 @@ class Ctx {
     // (clack: one ion after another, each in its own stretch of the step. The water gathers round it, and pulls it out.)
     // (Weight: an ion that is out is still slowing down in the water while the next is being surrounded.)
     const after = this.weight ? 0.6 : 0;
-    const total = Math.max(OP_DURATION.dissolve, 2.3 * n) + after;
+    const total = Math.max(OP_DURATION.dissolve, (this.magnet ? 2.9 : 2.3) * n) + after;
     const turn = this.clack ? (1 - after / total) / n : 1;
-    const [gather, out0] = this.clack ? [0.44 * turn, 0.5 * turn] : [0.42, 0.45];
+    const [gather, out0] = this.magnet ? [0.53 * turn, 0.57 * turn] : this.clack ? [0.44 * turn, 0.5 * turn] : [0.42, 0.45];
     if (this.clack) this.durationOverride = total;
     let lastCharge = 0;
     for (let k = 0; k < n; k++) {
@@ -3398,6 +3773,14 @@ class Ctx {
         if (chosen.length >= shellN) break;
         if (chosen.every((v) => u.x * v.x + u.y * v.y < 0.05)) chosen.push(u);
       }
+      // (magnet: only where it can get to without going through the solid, on the side to which the ion can go out of it.)
+      const way = this.magnet ? this.wayOut(ion, r, q > 0, lattice, spacing) : null;
+      if (way) {
+        // (Nor where something is already.)
+        const there = this.standing(new Set(unit)).filter((a) => !lattice.includes(a.id));
+        const open = way.seats.filter((u) => there.every((a) => dist(a, add(ion, scale(u, q > 0 ? r + element('O').r + 7 : r + element('H').r + 12 + bondLength('O', 'H')))) > element(a.el).r + 20));
+        chosen.splice(0, chosen.length, ...(open.length ? open : way.seats));
+      }
       const targets = chosen.map((u) =>
         q > 0
           ? { pos: add(ion, scale(u, r + element('O').r + 7)), u, mode: 'O' as const }
@@ -3406,12 +3789,19 @@ class Ctx {
       const pool = this.freeSolvent();
       const shell: string[] = [];
       const used = new Set<number>();
+      const ways: Vec[][] = [], come: string[][] = [], seats: typeof targets = [];
       for (const tg of targets) {
         let bi = -1;
         let bd = Infinity;
         pool.forEach((c, i) => {
           if (used.has(i)) return;
-          const d = dist(centerOf(this.w, c), tg.pos);
+          let d = dist(centerOf(this.w, c), tg.pos);
+          if (this.magnet && d < bd) {
+            // (By the way it has to go; not across that of another.)
+            const pose = this.waterPose(c, tg), path = this.inward(pose.pivot, pose.goal, tg.u, unit);
+            const solid = this.standing(new Set(unit)).filter((a) => !unit.includes(a.id));
+            d = polyLength(path) + (path.length > 2 ? 40 : 0) + 3 * Array.from({ length: 13 }, (_, j) => polyAt(path, j / 13)).reduce((s, p) => s + solid.reduce((m, l) => Math.max(m, element(l.el).r + 20 - dist(l, p)), 0), 0) + 90 * ways.filter((o) => Array.from({ length: 11 }, (_, j) => j / 10).some((f) => dist(polyAt(o, f), polyAt(path, f)) < 46)).length;
+          }
           if (d < bd) {
             bd = d;
             bi = i;
@@ -3426,10 +3816,24 @@ class Ctx {
           water = pool[bi];
         }
         const pose = this.waterPose(water, tg);
+        if (this.magnet) {
+          const path = this.inward(pose.pivot, pose.goal, tg.u, unit);
+          // (What is too far off to be there in time stays where it is: the ion finds water enough out in the open.)
+          if (come.length && polyLength(path) > 130 * (gather + Math.min(k, 0.4) * turn) * total) continue;
+          ways.push(path);
+          come.push(water);
+          seats.push(tg);
+          continue;
+        }
         const late = this.clack ? (0.12 * turn * shell.length) / Math.max(1, targets.length - 1) : 0;
         const early = this.weight ? Math.min(k, 0.4) * turn : 0;
         this.moveGroup(water, pose.pivot, [pose.pivot, pose.goal], pose.rot, k * (this.clack ? turn : 0) + late - early, k * (this.clack ? turn : 0) + gather - (this.clack ? 0.12 * turn - late : 0), 1, 'pull');
         shell.push(anchorOf(this.w, water));
+      }
+      if (this.magnet) {
+        const waters = this.shared(come, seats).map((ids, i) => ({ ids, pose: this.waterPose(ids, seats[i]), u: seats[i].u, t0: k * turn - Math.min(k, 0.4) * turn, t1: k * turn + gather }));
+        this.drawWater(unit, waters);
+        shell.push(...waters.map((w) => anchorOf(this.w, w.ids)));
       }
       this.w.attached.set(pick, shell);
       const region = this.region(this.stage.defaultRegion);
@@ -3458,7 +3862,7 @@ class Ctx {
         // 물이 모인 쪽으로 빠져나온다. 물이 닿기 전에는 이온을 움직이지 않는다.
         const held = this.group(unit);
         const pull = chosen.reduce((s, u) => add(s, u), { x: 0, y: 0 });
-        const direction = Math.hypot(pull.x, pull.y) > 1e-6 ? norm(pull) : out;
+        const direction = way ? way.out : Math.hypot(pull.x, pull.y) > 1e-6 ? norm(pull) : out;
         let reach = Math.max(80, dist(start, goal));
         // 물까지 화면 안에 남을 수 있는 거리만 같은 방향으로 이동한다.
         for (const id of held) {
@@ -3474,14 +3878,57 @@ class Ctx {
         goal = add(start, scale(direction, reach));
         if (this.clack) {
           goal = this.clearSpot(held, start, direction, lattice);
-          this.moveGroup(held, start, [start, goal], 0, k * turn + out0, this.weight ? Math.min(1, k * turn + out0 + 2 / total) : k * turn + turn, 1, 'push');
+          if (this.magnet) {
+            // Held by both: it leans out of its place, harder and harder, and all at once it is out; what held it springs back.
+            const [g0, g1] = [k * turn + 0.3 * turn, k * turn + out0], by = scale(direction, 4.5);
+            this.leans.push({ ids: held, at: (t) => scale(by, t <= g0 ? 0 : t < g1 ? ((t - g0) / (g1 - g0)) ** 2.4 : 1 - smooth(clamp(((t - g1) * total) / 0.25, 0, 1))) });
+            this.recoil.push({ ids: [...lattice], dir: scale(direction, -1), hit: g1 });
+          }
+          const gone = k * turn + out0;
+          if (this.magnet) this.afterwards.push(() => {
+            // Out in the open it draws the water that it had no room for in the solid.
+            if (this.w.atoms.has(unit[0])) this.hydrate(unit, gone + 0.45 / total, Math.min(1, gone + 0.45 / total + 1.7 / total), 4, true);
+          });
+          this.moveGroup(held, start, [start, goal], this.magnet ? (this.rng.next() < 0.5 ? -1 : 1) * this.rng.range(0.35, 0.8) : 0, k * turn + out0, this.weight ? Math.min(1, k * turn + out0 + 2 / total) : k * turn + turn, 1, 'push');
         } else this.moveGroup(held, start, [start, goal], 0, 0.45, 1);
         [...held, ...lattice].forEach((id) => this.causalMotion.add(id));
       } else this.moveGroup(this.group(unit), start, path, 0, 0.45, 1);
       this.A.trails.push(pick);
       this.focusMol(unit);
     }
+    for (const more of this.afterwards.splice(0)) more();
   }
+  afterwards: (() => void)[] = [];
+
+  /**
+   * CompileOptions.magnet: which way an ion can go out of a solid (the most open one, upward if there is a choice: there is the water),
+   * and where round it, on that side, water has room beside the rest of the solid (directions from the ion).
+   */
+  wayOut(ion: Vec, r: number, plus: boolean, lattice: string[], spacing: number): { out: Vec; seats: Vec[] } {
+    const solid = lattice.map((id) => this.w.atoms.get(id)!), region = this.region(this.stage.defaultRegion);
+    const clear = (p: Vec, own: number) => Math.min(60, ...solid.map((a) => dist(a, p) - element(a.el).r - own));
+    const open = (u: Vec) => {
+      const room = Math.min(...[0.6, 1, 1.5, 2.2].map((f) => clear(add(ion, scale(u, spacing * f)), r)));
+      const far = Math.min(170, u.x > 0.05 ? (region.x + region.w - ion.x) / u.x : u.x < -0.05 ? (region.x - ion.x) / u.x : 1e9, u.y > 0.05 ? (region.y + region.h - ion.y) / u.y : u.y < -0.05 ? (region.y - ion.y) / u.y : 1e9);
+      return Math.min(room, 10) + 0.12 * far - 2 * u.y;
+    };
+    const dirs = Array.from({ length: 24 }, (_, i) => fromAngle((Math.PI * i) / 12)), out = dirs.reduce((m, u) => (open(u) > open(m) + 1e-6 ? u : m));
+    const seat = (by: number): Vec | null => {
+      const u = rotate(out, by), at = (d: number, x = 0) => add(ion, add(scale(u, d), scale(perp(u), x)));
+      const parts: [Vec, number][] = plus ? [[at(r + 23), 14], [at(r + 41, 24), 9], [at(r + 41, -24), 9]] : [[at(r + 22), 9], [at(r + 52), 14]];
+      return parts.every(([p, own]) => clear(p, own) >= 0) ? u : null;
+    };
+    const row = (list: number[]) => { const got = list.map(seat); return got.every((u) => u) ? (got as Vec[]) : null; };
+    const deg = Math.PI / 180;
+    let seats: Vec[] | null = null;
+    for (const a of [100, 90, 80, 72]) seats ??= row([0, a * deg, -a * deg]);
+    for (const a of [55, 48, 42, 38]) for (const s of [0, 12, -12]) seats ??= row([(s + a) * deg, (s - a) * deg]);
+    return { out, seats: seats ?? [out] };
+  }
+
+  /** (magnet) What leans into a pull before it gives, and what springs back when something is torn out of it: added when the ways of the step are known. */
+  leans: { ids: string[]; at: (t: number) => Vec }[] = [];
+  recoil: { ids: string[]; dir: Vec; hit: number }[] = [];
 
   /**
    * Where an ion that is pulled out of a solid comes to rest, water and all: a way off on the side
@@ -3495,25 +3942,45 @@ class Ctx {
       .map((c) => {
         const g = this.group(c);
         const at = centerOf(this.w, c);
-        return { at, r: Math.max(...g.map((id) => dist(this.w.atoms.get(id)!, at) + element(this.w.atoms.get(id)!.el).r)) };
+        return { at, q: componentCharge(this.w, c), atoms: g.map((id) => this.w.atoms.get(id)!), r: Math.max(...g.map((id) => dist(this.w.atoms.get(id)!, at) + element(this.w.atoms.get(id)!.el).r)) };
       });
     const box = within
       ? { x0: within.x, x1: within.x + within.w, y0: within.y, y1: within.y + within.h }
       : { x0: 10, x1: this.stage.width - 10, y0: Math.max(14, (this.stage.surfaceY ?? 2) + 12), y1: this.stage.height - 10 };
     let best = { p: start, cost: Infinity };
-    for (let i = 0; i <= 20; i++) {
+    const like = this.magnet ? 125 : 150;
+    const mine = held.map((id) => { const a = this.w.atoms.get(id)!; return { at: { x: a.x, y: a.y }, r: element(a.el).r }; });
+    const charge = componentCharge(this.w, component(this.w, held[0]));
+    for (let i = 0; i <= (this.magnet ? 26 : 20); i++) {
       const off = ((i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI) / 18;
       const u = rotate(direction, off);
       for (const far of [110, 140, 170, 205, 245, 290, 340]) {
         const p = add(start, scale(u, far));
-        let cost = 0.12 * Math.abs(far - 150) + 14 * Math.abs(off);
+        let cost = (this.magnet && far > like ? 0.3 : 0.12) * Math.abs(far - like) + 14 * Math.abs(off);
         // (Out of the stage, or into the air: the part that sticks out.)
         cost += 4 * (Math.max(0, box.x0 + reach - p.x) + Math.max(0, p.x + reach - box.x1) + Math.max(0, box.y0 + reach - p.y) + Math.max(0, p.y + reach - box.y1));
+        // (magnet: nor in front of the mouth of a salt bridge, where others come out.)
+        if (this.magnet && this.stage.bridge) for (const m of [this.stage.bridge.left, this.stage.bridge.right]) cost += 1.5 * Math.max(0, reach + 62 - dist(p, add(m, { x: 0, y: 40 })));
         for (const o of others) {
-          cost += 1.6 * Math.max(0, reach + o.r + 6 - dist(o.at, p));
-          for (const f of [0.35, 0.6, 0.8]) cost += 0.7 * Math.max(0, reach + o.r - 10 - dist(o.at, lerpV(start, p, f)));
+          cost += (this.magnet ? 0.25 : 1.6) * Math.max(0, reach + o.r + 6 - dist(o.at, p));
+          if (this.magnet) {
+            // (Atom by atom: nothing lies on anything. And like charges keep away from each other.)
+            if (dist(o.at, p) < reach + o.r + 8) for (const h of mine) for (const a of o.atoms) cost += 3 * Math.max(0, h.r + element(a.el).r + 7 - dist(add(h.at, sub(p, start)), a));
+            if (o.q * charge > 0) cost += 0.25 * Math.max(0, 190 - dist(o.at, p));
+          }
+          if (this.magnet) {
+            // (Nor does it go through what is round another on its way.)
+            const need = Math.min(reach + o.r + 6, dist(o.at, start));
+            cost += 3 * Math.max(...[0.15, 0.3, 0.45, 0.6, 0.75, 0.9].map((f) => Math.max(0, need - dist(o.at, lerpV(start, p, f)))));
+          } else for (const f of [0.35, 0.6, 0.8]) cost += 0.7 * Math.max(0, reach + o.r - 10 - dist(o.at, lerpV(start, p, f)));
         }
-        for (const l of lying) for (const f of [0.5, 0.75, 1]) cost += 0.9 * Math.max(0, reach + element(l.el).r - dist(l, lerpV(start, p, f)));
+        // (magnet: nor may any of it go through the solid on its way out of it.)
+        if (this.magnet) for (const h of mine) for (const l of lying) {
+          const now = dist(h.at, l), need = h.r + element(l.el).r;
+          for (const f of [0.08, 0.16, 0.25, 0.35, 0.5, 0.7, 1]) cost += 5 * Math.max(0, Math.min(need, now) - dist(add(h.at, scale(sub(p, start), f)), l));
+        }
+        if (this.magnet) for (const h of mine) for (const l of lying) cost += 2.4 * Math.max(0, h.r + element(l.el).r + 26 - dist(add(h.at, sub(p, start)), l));
+        else for (const l of lying) for (const f of [0.5, 0.75, 1]) cost += 0.9 * Math.max(0, reach + element(l.el).r - dist(l, lerpV(start, p, f)));
         if (cost < best.cost - 1e-6) best = { p, cost };
       }
     }
@@ -3636,6 +4103,14 @@ class Ctx {
       .filter((c) => !this.w.atoms.get(c[0])!.crowd && sameFormula(this.w, c, f) && !held.has(anchorOf(this.w, c)))
       .sort((p, q) => dist(centerOf(this.w, p), outStart) - dist(centerOf(this.w, q), outStart));
     const tangent = ch ? norm(sub(ch.point, add(ch.point, { x: 0, y: -1 }))) : { x: 0, y: 1 };
+    const comes = (i: number): Vec => ch
+      ? add(ch.point, add(scale(tangent, -60 - i * 46), { x: (i % 2 ? 1 : -1) * 14, y: 0 }))
+      : add(outStart, add(scale(face, 150 + i * 40), { x: (i % 2 ? 1 : -1) * 30, y: 0 }));
+    if (this.magnet && n === 2 && sites.length === 2) {
+      // (So that the two do not get into each other's way.)
+      const [p, q] = [0, 1].map((i) => (waiting[i] ? centerOf(this.w, waiting[i]) : comes(i - waiting.length)));
+      if (dist(p, sites[0]) ** 2 + dist(q, sites[1]) ** 2 > dist(p, sites[1]) ** 2 + dist(q, sites[0]) ** 2) sites.reverse();
+    }
     for (let i = 0; i < n; i++) {
       let ids: string[];
       let start: Vec;
@@ -3644,9 +4119,7 @@ class Ctx {
         start = centerOf(this.w, ids);
         this.detach(ids);
       } else {
-        start = ch
-          ? add(ch.point, add(scale(tangent, -60 - i * 46), { x: (i % 2 ? 1 : -1) * 14, y: 0 }))
-          : add(outStart, add(scale(face, 150 + i * 40), { x: (i % 2 ? 1 : -1) * 30, y: 0 }));
+        start = comes(i);
         ids = this.spawn(f, this.autoName(f), false, start);
         for (const id of ids) this.A.appear.add(id);
       }
@@ -3693,7 +4166,12 @@ class Ctx {
     });
     // Water molecules from the rain wrap the ion first.
     if (!this.w.attached.get(key)?.length) this.hydrateFromNothing(comp, 0, 0.2);
-    this.moveGroup(this.group(comp), start, [start, ...route], 0, 0.2, 1);
+    if (this.magnet) {
+      // The stream carries it: quick where the way is open, held up where it bends round a grain, and turned there.
+      const long = polyLength([start, ...route]), way = [start, ...route], n = Math.max(3, Math.round(long / 105));
+      const side = this.rng.next() < 0.5 ? -1 : 1, bent = Array.from({ length: n + 1 }, (_, i) => polyAt(way, i / n));
+      this.jostle(this.group(comp), bent, 0.2, 1, null, side * this.rng.range(0.7, 1.2), 0.25);
+    } else this.moveGroup(this.group(comp), start, [start, ...route], 0, 0.2, 1);
     if (!this.A.flows.some((f) => f.path === near.ch)) {
       this.A.flows.push({ path: near.ch, count: 18, t0: 0, t1: 1, seed: this.A.flows.length + 1 });
     }
@@ -3703,10 +4181,11 @@ class Ctx {
 
   /** Hydration shell made of water molecules arriving with rain (soil has no standing solvent). */
   hydrateFromNothing(comp: string[], t0: number, t1: number): void {
-    const targets = this.shellTargets(comp, 4);
+    const targets = this.magnet ? this.clearTargets(comp, 4) : this.shellTargets(comp, 4);
     const shell: string[] = [];
     for (const tg of targets) {
-      const water = this.spawn('H2O', this.autoName('~H2O'), true, add(tg.pos, { x: 0, y: -70 }), this.rng.range(0, 6.28));
+      // (magnet: from its own side, not over the ion.)
+      const water = this.spawn('H2O', this.autoName('~H2O'), true, add(tg.pos, this.magnet ? scale(norm(add(tg.u, { x: 0, y: -0.3 })), 70) : { x: 0, y: -70 }), this.rng.range(0, 6.28));
       for (const id of water) this.A.appear.add(id);
       const pose = this.waterPose(water, tg);
       this.moveGroup(water, pose.pivot, [pose.pivot, pose.goal], pose.rot, t0, t1, 1, 'pull');
@@ -3814,6 +4293,12 @@ class Ctx {
     const cross = { x: B.separatorX, y: clamp(lerp(start.y, to.y, 0.5) + this.rng.range(-40, 40), B.top + 30, B.bottom - 30) };
     const entry = { x: dstFace - dir * 30, y: to.y };
     const at = (u: number): number => lerp(t0, t1, u);
+    if (this.magnet) {
+      const way = dist(entry, to), secs = clamp(way / 110, 0.6, 1.1), from = t1 - secs / this.secs, { come } = this.meeting(way, secs);
+      this.firstHit = Math.min(this.firstHit, lerp(from, t1, PULL_MEET));
+      this.jostle([id], [start, exit, cross, entry], t0, from + 0.25 / this.secs, region, 0, 0.7, { path: [entry, to], from, to: t1, law: (s) => way * come(s / secs) });
+      return;
+    }
     this.moveGroup([id], start, [start, exit], 0, t0, at(0.2), 1, 'push');
     this.jostle([id], [exit, cross, entry], at(0.2), at(0.72), region, 0, 0.7);
     this.moveGroup([id], entry, [entry, to], 0, at(0.72), t1, 1, 'pull');
@@ -3932,7 +4417,7 @@ class Ctx {
     if (!ok) this.fail('지금 집단 모드는 X2 + Y2 <=> 2 XY 꼴만 그려요(예: H2 + I2 <=> 2 HI, H2 + Cl2 -> 2 HCl).');
     const elA = dA!.atoms[0].el;
     const region = this.region(this.stage.defaultRegion);
-    type Mol = { atoms: [string, string]; kind: 'A' | 'B' | 'P'; c: Vec; v: Vec; ang: number; spin: number };
+    type Mol = Mol2;
     const kindOf = (c: string[]): Mol['kind'] | null => {
       const f = formulaOf(this.w, c);
       return f === L[0] ? 'A' : f === L[1] ? 'B' : f === R[0] ? 'P' : null;
@@ -4012,6 +4497,11 @@ class Ctx {
       }
       return g;
     };
+    if (this.magnet) {
+      this.gas(mols, { region, chart, seconds: D, names: [L[0], L[1], R[0]], react: { forward: 0.4, back: reversible ? 0.1 : 0 } });
+      this.durationOverride = D;
+      return;
+    }
     kf(0);
     for (let s = 1; s <= steps; s++) {
       const time = s * dt;
@@ -4113,6 +4603,139 @@ class Ctx {
     this.durationOverride = D;
   }
 
+  /**
+   * CompileOptions.magnet: the two-atom molecules of a gas as bodies with a weight. Each turns round its heavier end, a light one flies
+   * faster than a heavy one; where two atoms touch, the blow goes through the point of contact, so both fly off by their weights and turn
+   * differently from then on. Where atoms change partners the new molecules have the speed that their atoms had.
+   */
+  gas(mols: Mol2[], o: { region: Region; chart: { x: number; y: number; w: number; h: number }; seconds: number; names: [string, string, string]; react: { forward: number; back: number } }): void {
+    const { region, chart, seconds: D } = o, A = this.A;
+    const atom = (id: string) => this.w.atoms.get(id)!, W = (id: string) => weightOf(atom(id).el), R = (id: string) => element(atom(id).el).r;
+    const cross = (p: Vec, q: Vec) => p.x * q.y - p.y * q.x;
+    interface Body2 { ids: [string, string]; kind: Mol2['kind']; c: Vec; v: Vec; ang: number; spin: number; long: number }
+    const M = (b: Body2) => W(b.ids[0]) + W(b.ids[1]), full = (b: Body2) => bondLength(atom(b.ids[0]).el, atom(b.ids[1]).el);
+    // (The electrons round them give it something to turn, or a light one would spin like a top.)
+    const inertia = (b: Body2) => (W(b.ids[0]) * W(b.ids[1]) * b.long ** 2) / M(b) + M(b) * 130;
+    const ends = (b: Body2): [Vec, Vec] => {
+      const u = fromAngle(b.ang), m = M(b);
+      return [add(b.c, scale(u, (-b.long * W(b.ids[1])) / m)), add(b.c, scale(u, (b.long * W(b.ids[0])) / m))];
+    };
+    const speedAt = (b: Body2, r: Vec): Vec => ({ x: b.v.x - b.spin * r.y, y: b.v.y + b.spin * r.x });
+    const warm = Math.sqrt(this.w.temp[region.name] ?? 1), mean = mols.reduce((s, m) => s + W(m.atoms[0]) + W(m.atoms[1]), 0) / mols.length;
+    const usual = (b: Body2) => clamp(135 * warm * Math.sqrt(mean / M(b)), 70, 260);
+    const bodies = mols.map((m): Body2 => {
+      const [p, q] = m.atoms.map(atom), b: Body2 = { ids: m.atoms, kind: m.kind, c: { x: 0, y: 0 }, v: { x: 0, y: 0 }, ang: angleOf(sub(q, p)), spin: m.spin * 0.8, long: dist(p, q) };
+      b.c = lerpV(p, q, W(q.id) / M(b));
+      b.v = scale(norm(m.v), usual(b) * this.rng.range(0.7, 1.2));
+      return b;
+    });
+    const push = (b: Body2, r: Vec, j: Vec) => {
+      b.v = add(b.v, scale(j, 1 / M(b)));
+      b.spin = clamp(b.spin + cross(r, j) / inertia(b), -7, 7);
+    };
+    const write = (time: number) => {
+      for (const b of bodies) ends(b).forEach((p, i) => {
+        const a = atom(b.ids[i]), tr = A.tracks.get(a.id) ?? [];
+        Object.assign(a, p);
+        tr.push({ t: time / D, ...p });
+        A.tracks.set(a.id, tr);
+      });
+      const n = { A: 0, B: 0, P: 0 };
+      for (const b of bodies) n[b.kind]++;
+      A.tally.push({ t: time / D, counts: [[o.names[0], n.A], [o.names[1], n.B], [o.names[2], n.P]] });
+    };
+    /** The face of a wall that this atom has gone through: which way it is pushed back, and how far. */
+    const wall = (p: Vec, r: number): { n: Vec; by: number }[] => {
+      const out: { n: Vec; by: number }[] = [], x0 = region.x + r + 6, x1 = region.x + region.w - r - 6, y0 = region.y + r + 6, y1 = region.y + region.h - r - 6;
+      if (p.x < x0) out.push({ n: { x: 1, y: 0 }, by: x0 - p.x });
+      if (p.x > x1) out.push({ n: { x: -1, y: 0 }, by: p.x - x1 });
+      if (p.y < y0) out.push({ n: { x: 0, y: 1 }, by: y0 - p.y });
+      if (p.y > y1) out.push({ n: { x: 0, y: -1 }, by: p.y - y1 });
+      const [dx, dy] = [p.x - (chart.x - r - 6), chart.y + chart.h + r + 6 - p.y];
+      if (dx > 0 && dy > 0) out.push(dx < dy ? { n: { x: -1, y: 0 }, by: dx } : { n: { x: 0, y: 1 }, by: dy });
+      return out;
+    };
+    const dt = 1 / 60, steps = Math.round(D / dt);
+    write(0);
+    for (let s = 1; s <= steps; s++) {
+      for (const b of bodies) {
+        b.c = add(b.c, scale(b.v, dt));
+        b.ang += b.spin * dt;
+        // (A new bond draws its two atoms to its length at once.)
+        b.long += (full(b) - b.long) * Math.min(1, 16 * dt);
+        // (Over time each has the speed that one of its weight has at this temperature.)
+        const v = Math.hypot(b.v.x, b.v.y);
+        if (v > 1) b.v = scale(b.v, 1 + clamp(usual(b) / v - 1, -0.6, 0.6) * 0.5 * dt);
+        b.spin *= 1 - 0.1 * dt;
+        for (let i = 0; i < 2; i++) for (const { n, by } of wall(ends(b)[i], R(b.ids[i]))) {
+          const r = sub(ends(b)[i], b.c), v = speedAt(b, r), into = v.x * n.x + v.y * n.y;
+          b.c = add(b.c, scale(n, Math.min(by, 3)));
+          if (into < 0) push(b, r, scale(n, (-2 * into) / (1 / M(b) + cross(r, n) ** 2 / inertia(b))));
+        }
+      }
+      for (let i = 0; i < bodies.length; i++) for (let j = i + 1; j < bodies.length; j++) {
+        const [p, q] = [bodies[i], bodies[j]];
+        if (dist(p.c, q.c) > 130) continue;
+        const [ep, eq] = [ends(p), ends(q)];
+        let near = { g: Infinity, u: 0, v: 0 };
+        for (let u = 0; u < 2; u++) for (let v = 0; v < 2; v++) {
+          const g = dist(ep[u], eq[v]) - R(p.ids[u]) - R(q.ids[v]);
+          if (g < near.g) near = { g, u, v };
+        }
+        if (near.g > 2) continue;
+        let n = norm(sub(eq[near.v], ep[near.u]));
+        if (near.g < 0) {
+          const by = Math.min(-near.g + 0.3, 4), m = M(p) + M(q);
+          p.c = sub(p.c, scale(n, (by * M(q)) / m));
+          q.c = add(q.c, scale(n, (by * M(p)) / m));
+        }
+        let [rp, rq] = [add(sub(ep[near.u], p.c), scale(n, R(p.ids[near.u]))), sub(sub(eq[near.v], q.c), scale(n, R(q.ids[near.v])))];
+        const closing = () => { const a = speedAt(p, rp), b = speedAt(q, rq); return (b.x - a.x) * n.x + (b.y - a.y) * n.y; };
+        if (closing() >= 0) continue;
+        const forward = (p.kind === 'A' && q.kind === 'B') || (p.kind === 'B' && q.kind === 'A'), back = p.kind === 'P' && q.kind === 'P';
+        if ((forward && this.rng.next() < o.react.forward) || (back && this.rng.next() < o.react.back)) {
+          const t = (s * dt) / D, at = new Map<string, Vec>(), v = new Map<string, Vec>();
+          for (const b of [p, q]) ends(b).forEach((e, k) => { at.set(b.ids[k], e); v.set(b.ids[k], speedAt(b, sub(e, b.c))); });
+          let pairs: [string, string][];
+          if (forward) {
+            const [a, b] = p.kind === 'A' ? [p.ids, q.ids] : [q.ids, p.ids], far = (x: string, y: string) => dist(at.get(x)!, at.get(y)!);
+            // Each atom takes the nearer partner, so nothing goes across the collision.
+            pairs = far(a[0], b[0]) + far(a[1], b[1]) <= far(a[0], b[1]) + far(a[1], b[0]) ? [[a[0], b[0]], [a[1], b[1]]] : [[a[0], b[1]], [a[1], b[0]]];
+          } else pairs = [[p.ids[0], q.ids[0]], [p.ids[1], q.ids[1]]];
+          for (const b of [p, q]) {
+            A.events.push({ t, a: b.ids[0], b: b.ids[1], order: 0 });
+            this.w.bonds.delete(bondKey(b.ids[0], b.ids[1]));
+          }
+          [p, q].forEach((b, k) => {
+            const [x, y] = pairs[k];
+            A.events.push({ t, a: x, b: y, order: 1 });
+            this.w.bonds.set(bondKey(x, y), { a: x, b: y, order: 1 });
+            b.ids = pairs[k];
+            b.kind = forward ? 'P' : k ? 'B' : 'A';
+            b.long = dist(at.get(x)!, at.get(y)!);
+            b.ang = angleOf(sub(at.get(y)!, at.get(x)!));
+            b.c = lerpV(at.get(x)!, at.get(y)!, W(y) / M(b));
+            b.v = scale(add(scale(v.get(x)!, W(x)), scale(v.get(y)!, W(y))), 1 / M(b));
+            b.spin = clamp([x, y].reduce((sum, id) => sum + W(id) * cross(sub(at.get(id)!, b.c), sub(v.get(id)!, b.v)), 0) / inertia(b), -5, 5);
+          });
+          // The new ones throw each other off.
+          n = norm(sub(q.c, p.c));
+          [rp, rq] = [{ x: 0, y: 0 }, { x: 0, y: 0 }];
+          const apart = (q.v.x - p.v.x) * n.x + (q.v.y - p.v.y) * n.y, by = Math.max(0, usual(p) * 0.6 + usual(q) * 0.6 - apart) / (1 / M(p) + 1 / M(q));
+          push(p, rp, scale(n, -by));
+          push(q, rq, scale(n, by));
+          p.spin += this.rng.range(-1.5, 1.5);
+          q.spin += this.rng.range(-1.5, 1.5);
+          continue;
+        }
+        const k = (-2 * closing()) / (1 / M(p) + 1 / M(q) + cross(rp, n) ** 2 / inertia(p) + cross(rq, n) ** 2 / inertia(q));
+        push(p, rp, scale(n, -k));
+        push(q, rq, scale(n, k));
+      }
+      write(s * dt);
+    }
+  }
+
   // ------------------------------------------------------------ ops: more phase changes
 
   /** 빈 이웃 자리 두 곳 중 다가오는 한 쌍에서 가장 가까운 곳을 고른다. */
@@ -4167,13 +4790,40 @@ class Ctx {
       }
       gone.push(best.p);
       this.shedTo.push(best.p);
-      this.moveGroup(water, p, [p, best.p], 0, t0, t1, 1, 'push');
+      this.moveGroup(water, p, [p, best.p], this.magnet ? (this.rng.next() < 0.5 ? -1 : 1) * this.rng.range(0.4, 1) : 0, t0, t1, 1, 'push');
       water.forEach((id) => this.causalMotion.add(id));
     }
     this.detach(comp);
   }
   /** Where water pushed off ions in this step has gone (shed). */
   shedTo: Vec[] = [];
+
+  /**
+   * CompileOptions.magnet: something dissolved is drawn along `path` to its place in one pull, from rest until it strikes. The water
+   * that is round it goes with it until there is no room for it between the two (`clear` px), and is pushed out. Gives when it strikes.
+   */
+  drawnHome(ids: string[], path: Vec[], t0: number, t1: number, from: Vec, keep: Vec[], turn = 0, clear = 46): number {
+    const way = smoothWay(path), long = polyLength(way), secs = (t1 - t0) * this.secs, end = way.at(-1)!;
+    const { come, face } = this.meeting(long, secs), last = way.length > 1 ? norm(sub(end, way.at(-2)!)) : { x: 0, y: 0 };
+    this.drawnAlong(ids, path[0], (u) => {
+      const f = come(u);
+      return { ...(f > 1 ? add(end, scale(last, (f - 1) * long)) : polyAt(way, f)), a: turn * face(u) };
+    }, t0, t1, (u) => (1 - come(u)) * long <= clear, from, keep);
+    this.firstHit = Math.min(this.firstHit, lerp(t0, t1, PULL_MEET));
+    return lerp(t0, t1, PULL_MEET);
+  }
+
+  /** The same by a law of its own: `pose` gives where it is after the fraction u of the time, `tight` whether its water is in the way by then. */
+  drawnAlong(ids: string[], pivot: Vec, pose: (u: number) => Pose, t0: number, t1: number, tight: (u: number) => boolean, from: Vec, keep: Vec[]): void {
+    const own = new Set(ids), waters = this.group(ids).filter((id) => !own.has(id)), secs = (t1 - t0) * this.secs;
+    let u = 0;
+    while (u < PULL_MEET && !tight(u)) u += 0.002;
+    const off = lerp(t0, t1, u);
+    this.tumble(ids, pivot, (s) => pose(s / secs), t0, t1);
+    if (waters.length) this.tumble(waters, pivot, (s) => pose(s / secs), t0, Math.max(off, t0 + 1e-3));
+    this.shed(ids, from, off, Math.min(1, off + Math.max(0.2, 0.8 / this.secs)), keep);
+    [...ids, ...waters].forEach((id) => this.causalMotion.add(id));
+  }
 
   /** What is struck gives a little, away from the blow, and rings (a solid an ion has clacked onto). */
   knock(ids: string[], dir: Vec, hit: number, amp = 2.6): void {
@@ -4188,7 +4838,8 @@ class Ctx {
    * instant. The first pair of a solid already lies along the solid's rows when it does; a pair that
    * joins a solid is then drawn onto it as one, and is in its place in an instant again.
    */
-  precipitateClack(cat: string[], an: string[], goals: [Vec, Vec], lattice: string[]): void {
+  precipitateClack(cat: string[], an: string[], goals: [Vec, Vec], lattice: string[], nth = 0): void {
+    if (this.magnet) return this.precipitateDrawn(cat, an, goals, lattice, nth);
     const first = !lattice.length;
     const starts = [centerOf(this.w, cat), centerOf(this.w, an)];
     const middle = lerpV(starts[0], starts[1], 0.5);
@@ -4226,10 +4877,54 @@ class Ctx {
     this.facePulled(anchorOf(this.w, cat), anchorOf(this.w, an));
   }
 
+  /**
+   * CompileOptions.magnet: the same as one pull that never stops. The two draw each other from the start, the heavier the less it goes,
+   * and push out the water between them; before they have quite come to rest on each other the solid draws the pair on, turns it and has it.
+   */
+  precipitateDrawn(cat: string[], an: string[], goals: [Vec, Vec], lattice: string[], nth: number): void {
+    const first = !lattice.length, starts = [centerOf(this.w, cat), centerOf(this.w, an)], [mc, ma] = [this.weigh(cat), this.weigh(an)];
+    const between = dist(starts[0], starts[1]) > 1e-6 ? norm(sub(starts[1], starts[0])) : { x: 1, y: 0 };
+    const axis = !first ? between : Math.abs(between.x) >= Math.abs(between.y) ? { x: Math.sign(between.x) || 1, y: 0 } : { x: 0, y: Math.sign(between.y) };
+    const contact = dist(goals[0], goals[1]), last = lerpV(goals[0], goals[1], 0.5);
+    // (They meet on the side of the solid: neither goes past its place there and back again.)
+    const span = sub(starts[1], starts[0]), even = clamp(ma / (mc + ma), 0.3, 0.7), off = sub(last, starts[0]);
+    const beside = clamp((off.x * span.x + off.y * span.y) / Math.max(1, span.x * span.x + span.y * span.y), even - 0.25, even + 0.25);
+    const middle = first ? last : lerpV(starts[0], starts[1], clamp(beside, 0.2, 0.8));
+    const late = Math.min(0.24, 0.1 * nth), t0 = late, t1 = first ? 0.72 : 0.5 + late, secs = this.secs, from = lerp(t0, t1, 0.62);
+    const t2 = Math.min(0.985, Math.max(t1 + 0.12, from + clamp(dist(middle, last) / 70, 0.9, 1.7) / secs));
+    const long = Math.max(...starts.map((s, i) => dist(s, add(middle, scale(axis, ((i ? 1 : -1) * contact) / 2)))));
+    const one = this.meeting(long, (t1 - t0) * secs), two = this.meeting(dist(middle, last), (t2 - from) * secs);
+    const turn = first ? 0 : signedAng(angleOf(axis), angleOf(sub(goals[1], goals[0])));
+    const end = first ? t1 : t2;
+    [cat, an].forEach((comp, i) => {
+      const sign = i === 0 ? -1 : 1, touch = add(middle, scale(axis, (sign * contact) / 2)), facing = angleOf(scale(axis, -sign));
+      const charged = comp.map((id) => this.w.atoms.get(id)!).filter((at) => formalCharge(this.w, at) * componentCharge(this.w, comp) > 0 && dist(at, starts[i]) > 1);
+      charged.sort((a, b) => angDiff(angleOf(sub(a, starts[i])), facing) - angDiff(angleOf(sub(b, starts[i])), facing));
+      const round = charged.length ? signedAng(angleOf(sub(charged[0], starts[i])), facing) : 0;
+      const pose = (u: number): Pose => {
+        const t = lerp(t0, end, u), v = clamp((t - t0) / (t1 - t0), 0, 1), w = first ? 0 : clamp((t - from) / (t2 - from), 0, 1);
+        const at = lerpV(starts[i], touch, one.come(v));
+        // (As a pair they turn when they are one, not while they are still coming to each other.)
+        const a = first ? 0 : turn * two.face(w) * smooth(clamp(1.05 - ((1 - one.come(v)) * long) / 150, 0, 1));
+        return { ...add(first ? middle : lerpV(middle, last, two.come(w)), rotate(sub(at, middle), a)), a: round * one.face(v) + a };
+      };
+      this.drawnAlong(comp, starts[i], pose, t0, end, (u) => (1 - one.come(clamp((lerp(t0, end, u) - t0) / (t1 - t0), 0, 1))) * long <= 24, middle, first ? [middle] : [middle, ...goals, lerpV(middle, last, 0.6)]);
+    });
+    const hit = first ? lerp(t0, t1, PULL_MEET) : lerp(from, t2, PULL_MEET);
+    this.A.strike = Math.max(this.A.strike ?? 0, hit);
+    this.firstHit = Math.min(this.firstHit, lerp(t0, t1, PULL_MEET));
+    if (!first) this.knock(lattice, norm(sub(last, middle)), hit);
+    lattice.push(...cat, ...an);
+    lattice.forEach((id) => this.causalMotion.add(id));
+    this.focusMol(cat);
+    this.focusMol(an);
+    this.facePulled(anchorOf(this.w, cat), anchorOf(this.w, an));
+  }
+
   /** 물을 붙인 채 접근하고, 접촉 직전에 물을 밀어낸 다음 한 쌍으로 자리 잡는다. */
-  precipitatePair(cat: string[], an: string[], goals: [Vec, Vec], lattice: string[]): void {
+  precipitatePair(cat: string[], an: string[], goals: [Vec, Vec], lattice: string[], nth = 0): void {
     if (this.clack) {
-      this.precipitateClack(cat, an, goals, lattice);
+      this.precipitateClack(cat, an, goals, lattice, nth);
       return;
     }
     const starts = [centerOf(this.w, cat), centerOf(this.w, an)];
@@ -4356,7 +5051,7 @@ class Ctx {
           goals[0] = add(middle, { x: sign * s / 2, y: 0 });
           goals[1] = add(middle, { x: -sign * s / 2, y: 0 });
         }
-        this.precipitatePair(cats[k], ans[k], goals, lattice);
+        this.precipitatePair(cats[k], ans[k], goals, lattice, k);
       }
       lattice.splice(0, lattice.length, ...previous, ...all.flat());
       return;
@@ -4595,6 +5290,14 @@ class Ctx {
         // (Straight in from over its place, so that two of them do not come through each other.)
         const near = add(goal, scale(norm(sub(goal, spot)), Math.min(dist(start, goal), 46)));
         const route = this.clearRoute([ion.id], start, near, 0, t0, t0 + 0.46, { path: [start, near], turnBy: 1 });
+        if (this.magnet) {
+          const hit = this.drawnHome([ion.id], [...route.path, goal], t0, t0 + 0.72, spot, places.slice(0, ions.length));
+          this.A.strike = Math.max(this.A.strike ?? 0, hit);
+          this.knock(members.map((m) => m.id), norm(sub(spot, goal)), hit, 2);
+          ion.face = angleOf(sub(spot, goal));
+          this.w.crystals.get(piece)!.push(ion.id);
+          continue;
+        }
         this.group([ion.id]).forEach((id) => this.causalMotion.add(id));
         this.moveGroup(this.group([ion.id]), start, route.path, 0, t0, t0 + 0.46);
         this.shed([ion.id], spot, t0 + 0.46, t0 + 0.72, places.slice(0, ions.length));
@@ -4685,7 +5388,7 @@ class Ctx {
             else hi = mid;
           }
           const still = this.weight ? 0.8 : 0.90;
-          const off = this.weight ? flung(dist(start, goal), (still - phase.b1) * this.secs) : this.clack ? pushed : gentle;
+          const off = this.weight ? this.pace('push', dist(start, goal), (still - phase.b1) * this.secs) : this.clack ? pushed : gentle;
           const samples = [...new Set([lo, phase.b0, phase.b1, still, ...Array.from({ length: 401 }, (_, i) => i / 400)])].sort((a, b) => a - b);
           for (const t of samples) {
             const gone = hops.reduce((sum, _, j) => sum + clamp((hopProgress(phase, j, count, t, this.instant, this.whole) - 0.02) / 0.98, 0, 1), 0) / count;
@@ -4697,7 +5400,7 @@ class Ctx {
           Object.assign(at, goal);
         } else if (this.clack) this.moveGroup([at.id], start, [start, goal], 0, 0.14, 0.62, 1, 'push');
         else this.moveGroup([at.id], start, [start, goal], 0, 0, 0.6);
-        if (this.freeSolvent().length) this.hydrate([at.id], hops.length ? (this.weight ? 0.68 : 0.90) : 0.6, 1);
+        if (this.freeSolvent().length) this.hydrate([at.id], hops.length ? (this.magnet ? 0.6 : this.weight ? 0.68 : 0.90) : 0.6, 1);
         [...this.group([at.id]), ...lat].forEach((id) => this.causalMotion.add(id));
       });
     } else {
@@ -4787,8 +5490,8 @@ class Ctx {
       }
       const rot = signedAng(angleOf(bis0), angleOf(bis1));
       if (this.weight) {
-        const t0 = 0.05 + (0.72 * turns.get(comp)!) / Math.max(1, plan.length - 1);
-        this.moveGroup(comp, b0, [b0, finalPos.get(O.id)!], rot, t0, t0 + 0.2, 1, 'pull');
+        const long = this.magnet ? 0.32 : 0.2, t0 = 0.05 + ((0.92 - long) * turns.get(comp)!) / Math.max(1, plan.length - 1);
+        this.moveGroup(comp, b0, [b0, finalPos.get(O.id)!], rot, t0, t0 + long, 1, 'pull');
       } else this.moveGroup(comp, b0, [b0, finalPos.get(O.id)!], rot, 0.05, 0.95);
       // moveGroup turns about O, which reproduces the scratch orientation.
       ids.push(...comp);
@@ -4893,7 +5596,14 @@ class Ctx {
 
   /** Molecules that should slide apart a little more at the end of the step (e.g. released water). */
   /** (`far`: how far it is thrown, px. `off`: an atom of what it has been bonded to.) */
-  drift: { ids: string[]; from: Vec; plain?: boolean; far?: number; off?: string }[] = [];
+  /** (`light`: it was let go by itself, and nothing in the step waits for it.) */
+  /** `back`: how far (px) it is drawn back again to what has thrown it off (unlike charges). */
+  drift: { ids: string[]; from: Vec; plain?: boolean; far?: number; off?: string; light?: boolean; back?: number }[] = [];
+  /** (magnet) What the reaction of this step throws off, and until when its time is shown slowly. */
+  thrownOff = new Set<string>();
+  slowEnd = 0;
+  /** (magnet) The seconds that have gone by, at each moment of this step, for what is pushed or drawn in it (tightMotion). */
+  clock: (t: number) => number = (t) => t * this.secs;
   /** Atoms that have made room for a fifth beside their four in this step (besideBond). */
   fifth = new Set<string>();
   /** The part of a molecule that has been cut in two in this step that is thrown off (partTwo). */
@@ -5169,13 +5879,15 @@ class Ctx {
       const there = Array.from({ length: STEPS }, (_, k) => mol.map((x) => (turned.has(x.id) ? add(a, rotate(sub(x, a), turned.get(x.id)! * madeRoom((k + 1) / STEPS))) : { x: x.x, y: x.y })));
       /** What an atom of the water with radius r costs at p after part k. (`own`: the one it is to be bonded to, which it may come as near to as `near`.) */
       const touch = (k: number, p: Vec, r: number, own: number, near: number): number => {
-        let over = Math.max(0, p.y + r + 4 - this.stage.height, r + 4 - p.y);
+        let over = Math.max(0, p.y + r + 4 - this.stage.height, r + 4 - p.y), tight = 0;
         for (let i = 0; i < mol.length; i++) {
-          const least = i === own ? near : r + radii[i], dx = p.x - there[k][i].x, dy = p.y - there[k][i].y;
+          const least = i === own ? (this.magnet ? Math.min(near, r + radii[i]) : near) : r + radii[i], dx = p.x - there[k][i].x, dy = p.y - there[k][i].y;
           if (dx * dx + dy * dy < (least - over) ** 2) over = Math.max(over, least - Math.sqrt(dx * dx + dy * dy));
+          // (magnet: there has to be room for the pairs of the two as well.)
+          if (this.magnet && i !== own && r > 11 && radii[i] > 11 && dx * dx + dy * dy < (least + 11) ** 2) tight += 0.5 * (least + 11 - Math.max(least, Math.sqrt(dx * dx + dy * dy))) ** 2;
         }
         for (const [x0, y0, x1, y1] of walls) over = Math.max(over, r - Math.hypot(p.x - clamp(p.x, x0, x1), p.y - clamp(p.y, y0, y1)));
-        let past = 0;
+        let past = tight;
         for (const x of others) {
           const dx = p.x - x.x, dy = p.y - x.y;
           if (dx * dx + dy * dy < (r + 20) ** 2) past += 20;
@@ -5186,11 +5898,14 @@ class Ctx {
       const turns = Hs.flatMap((h) => {
         const rot = signedAng(angleOf(sub(h, O)), this.offered(spot, A, B, dist(h, O)));
         const near = dist(add(spot, rotate(sub(h, O), rot)), b) - 1;
-        return [0.8, 0.5].map((turnBy) => ({ h, rot, near, turnBy, off: Array.from({ length: STEPS }, (_, k) => Hs.map((x) => rotate(sub(x, O), rot * smooth(Math.min(1, (k + 1) / STEPS / turnBy))))) }));
+        // (magnet: it is the pairs of the O that are drawn to A. Its other H, which is + as well, is not between the two.)
+        const wrong = this.magnet && Hs.some((x) => x !== h && angDiff(angleOf(rotate(sub(x, O), rot)), angleOf(sub(a, spot))) < 1.2) ? 300 : 0;
+        return [0.8, 0.5].map((turnBy) => ({ h, rot, near, turnBy, wrong, off: Array.from({ length: STEPS }, (_, k) => Hs.map((x) => rotate(sub(x, O), rot * smooth(Math.min(1, (k + 1) / STEPS / turnBy))))) }));
       });
       const ways: { way: Vec[]; l: number }[] = passes(O, spot) ? [{ way: [{ x: O.x, y: O.y }, spot], l: dist(O, spot) }] : [];
       for (let x = 40; x <= this.stage.width - 40; x += 30) for (let y = 40; y <= this.stage.height - 34; y += 30) {
-        const q = { x, y }, l = dist(O, q) + dist(q, spot) + 40;
+        // (magnet: what is drawn does not first go away from what draws it.)
+        const q = { x, y }, l = dist(O, q) + dist(q, spot) + 40 + (this.magnet && dist(O, q) + dist(q, spot) > 1.5 * dist(O, spot) ? 260 : 0);
         if (l < least && dist(O, q) > 30 && dist(q, spot) > 30) ways.push({ way: [{ x: O.x, y: O.y }, q, spot], l });
       }
       ways.sort((p, q) => p.l - q.l);
@@ -5201,8 +5916,8 @@ class Ctx {
         let alone = l;
         for (let k = STEPS - 1; k >= 0 && alone < least; k--) alone += touch(k, (at[k] = polyAt(path, (k + 1) / STEPS)), element('O').r, iA, 0);
         if (alone >= least || (way.length > 2 && !(passes(O, way[1]) && passes(way[1], spot)))) continue;
-        for (const { h, rot, near, turnBy, off } of turns) {
-          let cost = alone + Math.abs(rot) * 12;
+        for (const { h, rot, near, turnBy, wrong, off } of turns) {
+          let cost = alone + Math.abs(rot) * 12 + wrong;
           for (let k = STEPS - 1; k >= 0 && cost < least; k--) Hs.forEach((x, i) => (cost += touch(k, add(at[k], off[k][i]), element('H').r, x === h ? iB : -1, near)));
           if (cost >= least) continue;
           least = cost;
@@ -5334,7 +6049,7 @@ class Ctx {
         // (Either H may be the one that B takes.)
         if (come) hToB = Hs.find((h) => h.id === come.toB)!;
         // They make room as the water comes near, and only then.
-        const law = drawn(dist(from, spot));
+        const law = this.meeting(dist(from, spot), 0.36 * this.secs).come;
         for (const { ids, angle } of moved) for (const id of ids) {
           const at = this.w.atoms.get(id)!, off = sub(at, Aat);
           this.A.tracks.set(id, Array.from({ length: 121 }, (_, i) => {
@@ -5356,7 +6071,7 @@ class Ctx {
         const mid = centroid([...was.values()]);
         const weight = water.reduce((sum, id) => sum + (this.w.atoms.get(id)!.el === 'H' ? 0.15 : 1), 0);
         this.gather(water, (k) => new Map(water.map((id) => [id, add(from, rotate(sub(was.get(id)!, from), rot * k))])),
-          add(spot, rotate(sub(mid, from), rot)), drawn(dist(from, spot)), weight, false, 0.36);
+          add(spot, rotate(sub(mid, from), rot)), this.meeting(dist(from, spot), 0.36 * this.secs), weight, false, 0.36);
       } else {
         const around = centroid(mol);
         const clear = Math.max(...mol.map((x) => dist(x, around) + element(x.el).r)) + 34;
@@ -5612,13 +6327,58 @@ class Ctx {
       this.jostle(comp, path, 0, t1, null, 0, 0.7);
       return;
     }
+    if (this.magnet) {
+      const on = row ? this.landing(path[3], goal) : [path[3], goal];
+      this.through(comp, from, near, [near, path[2], ...on], enter, t1, 0, undefined, row);
+      return;
+    }
     this.toMouth(comp, from, near, near, enter - 0.55 / this.secs, enter);
     this.moveGroup(comp, near, [near, path[2], ...(row ? this.landing(path[3], goal) : [path[3], goal])], 0, enter, t1, 1, 'push');
+  }
+
+  /**
+   * CompileOptions.magnet: from the open water into the mouth of a way (there at the moment `enter`) and along `on` out of it, in one go:
+   * drawn in faster and faster, through, and slowed by the water beyond.
+   */
+  through(comp: string[], from: Vec, mouth: Vec, on: Vec[], enter: number, t1: number, turn = 0, wait?: Vec, drawn = false): void {
+    const by = wait ?? this.before(from, mouth), way = dist(by, mouth), own = clamp(way / 105, 0.5, 0.9);
+    const secs = by === from ? Math.min(own, enter * this.secs - 0.02) : own, start = enter - secs / this.secs;
+    const law = passing({ way, secs }, { way: polyLength(smoothWay([by, ...on])) - way, secs: (t1 - enter) * this.secs }, drawn);
+    const then: Onward = { path: [by, ...on], from: start, to: t1, law, turn };
+    // (A water goes through a channel lengthways: its O before or behind the rest, not at the side in the wall.)
+    const O = comp.length > 1 ? comp.find((id) => this.w.atoms.get(id)!.el === 'O') : undefined;
+    if (O && formulaOf(this.w, comp) === 'H2O') {
+      const long = polyLength(smoothWay(then.path)), now = angleOf(sub(this.w.atoms.get(O)!, centerOf(this.w, comp))), down = on[1].y > mouth.y ? Math.PI / 2 : -Math.PI / 2;
+      const by = [0, Math.PI].map((x) => signedAng(now, down + x)).sort((p, q) => Math.abs(p) - Math.abs(q))[0];
+      then.aim = { by, in: (way - 22) / long, out: Math.min(0.95, (way + dist(mouth, on[1]) + dist(on[1], on[2] ?? on[1])) / long) };
+    }
+    if (by !== from) this.jostle(comp, this.around(from, by), 0, Math.min(enter, start + 0.3 / this.secs), this.sideOf(from) === 'outside' ? this.region(this.stage.membrane!.outside) : this.region(this.stage.membrane!.inside), 0, 1, then);
+    else {
+      this.tumble(comp, from, this.onward(then), start, t1);
+    }
+  }
+
+  /** Where what comes to a mouth from afar is before that draws it in: in the open water, not along the membrane, where others lie. */
+  before(from: Vec, mouth: Vec, fan?: { x: number; far: number }): Vec {
+    const far = dist(from, mouth), up = this.sideOf(from) === 'outside' ? -1 : 1, dir = norm(sub(from, mouth));
+    const region = this.region(up < 0 ? this.stage.membrane!.outside : this.stage.membrane!.inside);
+    return far <= 90 ? from : fan ? { x: mouth.x + fan.x, y: clamp(mouth.y + up * fan.far, region.y + 20, region.y + region.h - 20) }
+      : add(mouth, scale(Math.abs(dir.x) > 0.7 ? { x: Math.sign(dir.x) * 0.7, y: up * 0.714 } : dir, 52));
   }
 
   /** CompileOptions.weight: from the start of the step it wanders toward `mouth`; once near, from `caught` on, it is drawn to `site`, and is there by `t1`. */
   toMouth(comp: string[], from: Vec, mouth: Vec, site: Vec, caught: number, t1: number, fan?: { x: number; far: number }): void {
     const far = dist(from, mouth);
+    if (this.magnet) {
+      // Drawn from where it is while it still goes on from the last knock; the further off, the sooner.
+      const near = this.before(from, mouth, fan), path = [near, ...(dist(mouth, site) > 1 ? [mouth, site] : [site])], way = polyLength(path);
+      const secs = clamp(way / 125, 0.5, Math.max(0.5, Math.min(1.25, 0.72 * t1 * this.secs))), start = Math.max(0, t1 - secs / this.secs);
+      const { come } = this.meeting(way, (t1 - start) * this.secs), then = { path, from: start, to: t1, law: (s: number) => way * come(s / Math.max(1e-6, (t1 - start) * this.secs)) };
+      this.firstHit = Math.min(this.firstHit, lerp(start, t1, PULL_MEET));
+      if (near !== from) this.jostle(comp, this.around(from, near), 0, Math.min(t1, start + 0.3 / this.secs), this.region(this.sideOf(from) === 'outside' ? this.stage.membrane!.outside : this.stage.membrane!.inside), 0, 1, then);
+      else this.tumble(comp, from, this.onward(then), start, t1);
+      return;
+    }
     // (From the open water, not along the membrane, where others lie.)
     const up = this.sideOf(from) === 'outside' ? -1 : 1, dir = norm(sub(from, mouth));
     const region = this.region(up < 0 ? this.stage.membrane!.outside : this.stage.membrane!.inside);
@@ -5784,7 +6544,7 @@ class Ctx {
         const same = news.find((n) => n.id === half.id);
         if (same) same.to = Math.max(same.from, over);
         else {
-          const a = Math.max(0, over - 0.7 / this.secs), come = drawn(Math.abs(half.x - x)), end = { x, y: half.y };
+          const a = Math.max(0, over - 0.7 / this.secs), come = this.meeting(Math.abs(half.x - x), over - a > 0 ? (over - a) * this.secs : 0.7).come, end = { x, y: half.y };
           news.push({ id: half.id, plus: half.plus, from: 0, to: over, keys: [{ t: 0, x: half.x, y: half.y }, ...Array.from({ length: 41 }, (_, k) => ({ t: a + ((over - a) * k) / 40, ...lerpV(half, end, come(k / 40)) }))] });
         }
         const other = half.by && !left.some((l) => l.with === half.by) ? this.w.atoms.get(half.by) : undefined;
@@ -5797,7 +6557,7 @@ class Ctx {
       const id = `left${1 + Math.max(0, ...[...left, ...news].map((l) => parseInt(l.id.slice(4), 10)))}`;
       const [mouth, at] = [{ x, y: face - off * 17 }, { x: slot.at, y: face - off * (17 + ROW * slot.k) }];
       left.push({ id, ...at, by: comp[0], ...(plus ? { plus } : {}) });
-      const end = Math.min(1, over + 0.75 / this.secs), come = drawn(dist(mouth, at));
+      const end = Math.min(1, over + 0.75 / this.secs), come = this.meeting(dist(mouth, at), (end - over) * this.secs).come;
       news.push({ id, plus: plus || undefined, from: over, keys: [{ t: 0, ...mouth }, ...Array.from({ length: 61 }, (_, k) => ({ t: over + ((end - over) * k) / 60, ...lerpV(mouth, at, come(k / 60)) })), ...(end < 1 ? [{ t: 1, ...at }] : [])] });
       goal ??= place(slot.at, slot.k);
     }
@@ -5811,6 +6571,15 @@ class Ctx {
   landing(from: Vec, goal: Vec): Vec[] {
     if (Math.abs(goal.x - from.x) < 44) return [from, goal];
     const m = this.stage.membrane!, side = this.region(goal.y < m.y0 ? m.outside : m.inside);
+    if (this.magnet) {
+      // (Only as far out as those that lie on the way make it go.)
+      const off = goal.y < m.y0 ? -1 : 1, rests = [...this.w.atoms.values()].filter((a) => !a.gone && !a.crowd && dist(a, goal) > 8 && dist(a, from) > 8);
+      for (const h of [10, 22, 34]) {
+        const high = clamp((off < 0 ? Math.min(from.y, goal.y) : Math.max(from.y, goal.y)) + off * h, side.y + 20, side.y + side.h - 20);
+        const way = [from, { x: lerp(from.x, goal.x, 0.3), y: high }, { x: lerp(from.x, goal.x, 0.8), y: high }, goal];
+        if (Array.from({ length: 25 }, (_, i) => polyAt(way, i / 24)).every((q) => rests.every((a) => dist(a, q) > element(a.el).r + 19))) return way;
+      }
+    }
     const y = clamp(goal.y + (goal.y < m.y0 ? -48 : 48), side.y + 20, side.y + side.h - 20);
     return rounded([from, { x: lerp(from.x, goal.x, 0.22), y }, { x: goal.x, y }, goal], 1);
   }
@@ -5818,7 +6587,7 @@ class Ctx {
   /** The way of a molecule out of the pocket of an ATP synthase that has opened. */
   outOf(p: { x: number }, one: string[]): Vec[] {
     const c = centerOf(this.w, one), m = this.stage.membrane!, { floor } = pressOf(p.x, m), inside = this.region(m.inside);
-    return [c, { x: c.x, y: floor + 34 }, { x: clamp(c.x + 50, inside.x + 190, inside.x + inside.w - 190), y: (floor + inside.y + inside.h) / 2 + 14 }];
+    return [c, { x: c.x, y: floor + 34 }, { x: clamp(c.x + 50, inside.x + 190, inside.x + inside.w - 190), y: (floor + inside.y + inside.h) / 2 + 4 }];
   }
 
   /** (Those that go on to an O that waits for them need a while more.) */
@@ -5941,7 +6710,9 @@ class Ctx {
         for (let j = 1; j <= 110; j++) { const s = joins + ((trip.mouth - joins) * j) / 110; put(s, cart(s)); }
         // At the mouth of the wire it is held back. It is drawn to the pair until that is gone, and to the O− after that.
         const rim = cart(trip.mouth);
-        const lean = (s: number) => add(rim, { x: (wire - rim.x) * 0.16 * clamp((s - trip.mouth) / (trip.loose - trip.mouth), 0, 1) * (s < trip.loose ? 1 : Math.exp(-(s - trip.loose) * 9) * Math.cos((s - trip.loose) * 26)), y: 0 });
+        // (And once that is gone nothing holds the two together: they push each other apart.)
+        const other = mine.length > 1 ? behind(pair(trip.mouth).at, pair(trip.mouth).go, 1 - i) : rim, apart = scale(norm(sub(rim, other)), dist(rim, other) > 1 ? 11 : 0);
+        const lean = (s: number) => add(this.magnet && s > trip.loose ? add(rim, scale(apart, 1 - Math.exp(-(s - trip.loose) / 0.14))) : rim, { x: (wire - rim.x) * 0.16 * clamp((s - trip.mouth) / (trip.loose - trip.mouth), 0, 1) * (s < trip.loose ? 1 : Math.exp(-(s - trip.loose) * 9) * Math.cos((s - trip.loose) * 26)), y: 0 });
         const goes = trip.end + 0.1 + 0.05 * i;
         takes.push({ id: comp[0], from: at(joins - 0.35), free: at(trip.loose), to: at(goes + 0.5) });
         for (let j = 1; j <= 60; j++) { const s = trip.mouth + ((goes - trip.mouth) * j) / 60; put(s, lean(s)); }
@@ -6016,10 +6787,10 @@ class Ctx {
         for (let i = 0; i <= 40; i++) keys.push({ t: at(a + ((b - a) * i) / 40), ...lerpV(from, to, law(i / 40)) });
       };
       const rise = (u: number) => gentle(u);
-      go(start, low, s0 + 0.1, s0 + 0.95, drawn(dist(start, low)));
+      go(start, low, s0 + 0.1, s0 + 0.95, this.meeting(dist(start, low), 0.85).come);
       go(low, high, up, up + 0.6, rise);
       const away = { x: p.x + 96, y: high.y + 22 };
-      go(high, away, up + 0.75, up + 1.35, flung(100, 0.6));
+      go(high, away, up + 0.75, up + 1.35, this.pace('push', 100, 0.6));
       (this.A.carriers ??= []).push({ from: at(s0 + 0.1), to: at(up + 1.35), keys });
       const three = list.slice(k * 3, Math.min(g.n, k * 3 + 3));
       const offs = [{ x: -23, y: 2 }, { x: 23, y: 2 }, { x: 0, y: 21 }];
@@ -6082,7 +6853,11 @@ class Ctx {
         this.joinSeat(comp, O, [{ x: out, y: mid }, below, { x: p.x - 106, y: m.y1 + 27 }, { x: p.x - 108, y: m.y1 + 96 }], t1);
         return;
       }
-      this.moveGroup(comp, { x: out, y: mid }, rounded([{ x: out, y: mid }, below, { x: p.x - 106, y: m.y1 + 27 }, { x: Math.min(p.x - 122, lerp(p.x - 118, goal.x, 0.3)), y: m.y1 + 88 }, { x: goal.x, y: Math.max(m.y1 + 82, goal.y + 34) }, goal], 1), 0, t1, Math.min(1, t1 + 1.25 / secs), 1, 'push');
+      if (this.magnet) {
+        const way = smoothWay([{ x: out, y: mid }, below, { x: p.x - 106, y: m.y1 + 27 }, { x: Math.min(p.x - 122, lerp(p.x - 118, goal.x, 0.3)), y: m.y1 + 88 }, { x: goal.x, y: Math.max(m.y1 + 82, goal.y + 34) }, goal]);
+        const long = polyLength(way), end = Math.min(1, t1 + clamp(long / 190, 1.25, 1.9) / secs), law = passing({ way: 0, secs: 0 }, { way: long, secs: (end - t1) * secs });
+        this.moveGroup(comp, { x: out, y: mid }, way, 0, t1, end, 1, (u) => law(u * (end - t1) * secs) / long);
+      } else this.moveGroup(comp, { x: out, y: mid }, rounded([{ x: out, y: mid }, below, { x: p.x - 106, y: m.y1 + 27 }, { x: Math.min(p.x - 122, lerp(p.x - 118, goal.x, 0.3)), y: m.y1 + 88 }, { x: goal.x, y: Math.max(m.y1 + 82, goal.y + 34) }, goal], 1), 0, t1, Math.min(1, t1 + 1.25 / secs), 1, 'push');
       comp.forEach((id) => this.causalMotion.add(id));
       this.focusMol(comp);
     });
@@ -6111,7 +6886,12 @@ class Ctx {
     const open = turns.at.find((t) => shut(turn(Math.min(1, t + NOTCH_SECS / secs))) < 0.35);
     if (open === undefined) return true;
     const way = this.outOf(p, one);
-    this.moveGroup(one, way[0], way, 0, open + 0.25 / secs, 1, 1, gentle);
+    if (this.magnet) {
+      // (Straight out of the pocket, which leaves it no room to turn, and turning in the open.)
+      const t0 = open + 0.25 / secs, path = smoothWay(way), long = polyLength(path), law = passing({ way: 0, secs: 0 }, { way: long, secs: (1 - t0) * secs });
+      const free = (0.7 * dist(way[0], way[1])) / long;
+      this.tumble(one, way[0], (s) => { const f = law(s) / long; return { ...polyAt(path, clamp(f, 0, 1)), a: -0.3 * clamp((f - free) / (1 - free), 0, 1) }; }, t0, 1);
+    } else this.moveGroup(one, way[0], way, 0, open + 0.25 / secs, 1, 1, gentle);
     one.forEach((id) => this.causalMotion.add(id));
     this.focusMol(one);
     p.holds = undefined;
@@ -6129,11 +6909,14 @@ class Ctx {
     const place = add(O, scale(u, bondLength('O', 'H')));
     const last = first ? [{ x: O.x + side * 16, y: O.y + 104 }, add(O, scale(u, 66))] : [{ x: O.x + side * 60, y: O.y + 92 }, { x: O.x + side * 51, y: O.y + 46 }];
     // (Under the O atoms on the way there, and what has joined them.)
-    const path = rounded([...way, { x: from.x - side * 12, y: O.y + 86 }, ...last, place], 1);
+    // (magnet: to the one that is nearest, with nothing between, it does not go down past it and up again.)
+    const open = this.magnet && ![...this.w.atoms.values()].some((a) => !a.gone && !a.crowd && a.id !== O.id && !comp.includes(a.id) && (a.x - O.x) * side > 8 && (from.x - a.x) * side > -8 && Math.abs(a.y - O.y) < 70);
+    const path = open ? smoothWay(first ? [...way, { x: O.x + side * 30, y: Math.max(from.y, O.y + 62) }, place] : [...way, place])
+      : rounded([...way, { x: from.x - side * 12, y: O.y + 86 }, ...last, place], 1);
     const secs = this.secs, long = clamp(polyLength(path) / 250, 1, 1.9);
     const t1 = Math.min(0.995, t0 + long / secs);
     // Pushed out by the wheel, slowed by the water, and drawn on by the O the nearer it is.
-    this.moveGroup(comp, way[0], path, 0, t0, t1, 1, (f) => 0.5 * (1 - (1 - f) ** 2) + 0.5 * f ** 3);
+    this.moveGroup(comp, way[0], path, 0, t0, t1, 1, this.magnet ? drawnOn : (f) => 0.5 * (1 - (1 - f) ** 2) + 0.5 * f ** 3);
     this.changesAt(t1, O.id, bondKey(O.id, H));
     this.w.bonds.set(bondKey(O.id, H), { a: O.id, b: H, order: 1 });
     O.lp -= 1;
@@ -6184,12 +6967,12 @@ class Ctx {
       // The one that goes to the wall first, then the one at the axle.
       const [t0, t1] = turnIn ? [0.02, 0.78] : [0.2, 1];
       turnIn++;
-      const law = drawn(polyLength(way));
+      const { come: law, face: turned } = this.meeting(polyLength(way), this.secs);
       const N = 240;
       const tracks = new Map<string, Keyframe[]>(ids.map((id) => [id, []]));
       for (let i = 0; i <= N; i++) {
         const t = i / N, u = clamp((t - t0) / (t1 - t0), 0, 1), f = law(u);
-        const S = shape(smooth(clamp(u / 0.55, 0, 1))), m = mid(S), at = f > 1 ? add(to, { x: 0, y: -(f - 1) * polyLength(way) }) : polyAt(way, f);
+        const S = shape(this.magnet ? turned(u) : smooth(clamp(u / 0.55, 0, 1))), m = mid(S), at = f > 1 ? add(to, { x: 0, y: -(f - 1) * polyLength(way) }) : polyAt(way, f);
         for (const id of ids) tracks.get(id)!.push({ t, ...add(at, sub(S.get(id)!, m)) });
       }
       for (const id of ids) {
@@ -6243,18 +7026,29 @@ class Ctx {
     // As two bodies go that push each other off by their charge: slower and slower, and off again as fast as they came.
     const NEAR = 24, SOFT = 16, COME = 0.95, MEET = 1.9, TAU = 0.42;
     const speed = Math.sqrt((far - NEAR + SOFT) ** 2 - SOFT ** 2) / (MEET - COME);
+    // (magnet: they turn as they are knocked together, and not before.)
+    const TURN = 1.45;
     const gap = (s: number): number => {
       const x = s < MEET ? speed * Math.min(MEET - COME, MEET - s) : speed * TAU * (1 - Math.exp(-(s - MEET) / TAU));
       return NEAR + Math.sqrt(SOFT * SOFT + x * x) - SOFT;
     };
     const now = dist(c0[0], c0[1]) - reach[0] - reach[1];
+    // (magnet: the push does not go through the middle of them: as it throws them back it turns them, each the other way.)
+    const back = [ca, cb].map((ids, i) => {
+      if (!this.magnet || ids.length < 2) return 0;
+      const arm = ids.reduce((s, id) => {
+        const q = rotate(first[i].get(id)!, rot[i]), front = (q.x * e.x + q.y * e.y) * (i ? -1 : 1) + element(W(id).el).r;
+        return front > reach[i] - 8 ? { sum: s.sum + (q.x * e.y - q.y * e.x), n: s.n + 1 } : s;
+      }, { sum: 0, n: 0 }), wide = this.breadth(ids), by = ((arm.sum / Math.max(1, arm.n)) * (i ? 1 : -1) * 26) / (wide * wide);
+      return Math.sign(by || (i ? 1 : -1)) * clamp(Math.abs(by), 0.16, 0.5) * Math.min(1, 40 / wide);
+    });
     const N = 300;
     [ca, cb].forEach((ids, i) => {
       const share = heavy[1 - i] / (heavy[0] + heavy[1]);
       const at = (t: number): Map<string, Vec> => {
         const s = t * secs;
         const c = add(c0[i], scale(e, (i ? -1 : 1) * share * (now - lerp(now, gap(s), smooth(clamp(s / COME, 0, 1))))));
-        const turn = rot[i] * smooth(clamp(s / COME, 0, 1));
+        const turn = this.magnet ? rot[i] * smooth(clamp(s / TURN, 0, 1)) + back[i] * carried(s - MEET + 0.12, 0.45, 0.14) : rot[i] * smooth(clamp(s / COME, 0, 1));
         return new Map(ids.map((id) => [id, add(c, rotate(first[i].get(id)!, turn))]));
       };
       const all = Array.from({ length: N + 1 }, (_, k) => at(k / N));
@@ -6286,13 +7080,24 @@ class Ctx {
     const movers = this.onSide('H2O', from, x).filter((c) => this.w.atoms.get(c[0])!.crowd).slice(0, n);
     const back = n >= 4 ? this.onSide('H2O', to, x).filter((c) => this.w.atoms.get(c[0])!.crowd).slice(0, Math.floor(n / 4)) : [];
     const all = [...movers.map((c) => [c, to] as const), ...back.map((c) => [c, from] as const)];
+    let went = 0;
     all.forEach(([comp, dest], k) => {
       const c = centerOf(this.w, comp);
       const t0 = (k / Math.max(1, all.length)) * 0.55;
-      const path = this.crossPath(c, aq ? x + this.rng.range(-6, 6) : c.x, dest, 160);
+      const path = this.crossPath(c, aq ? x + this.rng.range(-6, 6) * (this.magnet ? 0.3 : 1) : c.x, dest, 160);
       if (this.weight) {
         // Each has been wandering all along; one after another they happen on the way through.
         const enter = lerp(0.24, 0.72, k / Math.max(1, all.length - 1));
+        if (this.magnet) {
+          // Those that wait for their turn stand round the mouth side by side, each on the side from which it comes.
+          const line = (dest === to ? movers : back).map((m) => ({ m, x: centerOf(this.w, m).x })).sort((p, q) => p.x - q.x), at = line.findIndex((l) => l.m === comp);
+          const far = line.length > 4 && at % 2 ? 142 : 86, slant = line.length > 1 ? lerp(-1.2, 1.2, at / (line.length - 1)) : 0.95 * (dest === to ? Math.sign(c.x - x) || 1 : -went);
+          const up = dest === 'inside' ? -1 : 1, place = add(path[1], { x: far * Math.sin(slant), y: up * far * Math.cos(slant) });
+          if (dest === to) went = Math.sign(path.at(-1)!.x - x) || 1;
+          this.through(comp, c, path[1], path.slice(1), enter, Math.min(1, enter + 0.38), (this.rng.next() < 0.5 ? -1 : 1) * this.rng.range(0.8, 2), all.length > 1 ? place : undefined);
+          this.focusMol(comp);
+          return;
+        }
         const set = Math.max(0, enter - Math.max(0.5, dist(path[0], path[1]) / 270) / this.secs);
         this.jostle(comp, path.slice(0, 2), set, enter, null, this.rng.range(-1, 1), 0.5);
         this.jostle(comp, [path[1], path[3], path[4]], enter, Math.min(1, enter + 0.38), null, this.rng.range(-1, 1), 0.4);
@@ -6383,7 +7188,7 @@ class Ctx {
       const watery = this.freeSolvent().length > 0;
       const to = this.clearSpot([pick], start, { x: e.face, y: 0 }, lattice, region, watery ? 78 : 30);
       this.moveGroup([pick], start, [start, to], 0, off, 0.78, 1, 'push');
-      if (watery) this.hydrate([pick], this.weight ? 0.54 : 0.62, 1);
+      if (watery) this.hydrate([pick], this.magnet ? 0.42 : this.weight ? 0.54 : 0.62, 1);
       this.A.phase = { b0, b1, c0: b1 };
       this.A.strike = off;
     } else {
@@ -6438,7 +7243,10 @@ class Ctx {
     const spot = { x: faceX + face * step, y: spotY };
     const start = { x: ion.x, y: ion.y };
     // Its water shell stays behind.
-    if (this.clack) {
+    if (this.magnet) {
+      const hit = this.drawnHome(comp, [start, spot], 0, 0.5, { x: faceX, y: spotY }, [spot]);
+      this.knock(lattice, { x: -face, y: 0 }, hit, 1.4);
+    } else if (this.clack) {
       const near = add(spot, scale(norm(sub(start, spot)), Math.min(dist(start, spot), 46)));
       this.moveGroup(this.group(comp), start, [start, near], 0, 0, 0.28);
       this.shed(comp, { x: faceX, y: spotY }, 0.28, 0.5, [spot]);
@@ -6484,11 +7292,16 @@ class Ctx {
         const ids = this.spawn(f, this.autoName(normalizeFormula(f)), false, this.weight ? add(mouth, { x: 0, y: -40 * k }) : mouth);
         for (const id of ids) this.A.appear.add(id);
         const region = this.region(regionName);
-        const goal = this.freePoint(region, 40, 60) ?? randomInRegion(region, this.rng);
+        const goal = this.magnet ? this.openSpot(add(mouth, { x: 0, y: 40 }), region, 20, 34, formulaCharge(f)) : this.freePoint(region, 40, 60) ?? randomInRegion(region, this.rng);
         const c = centerOf(this.w, ids);
         if (this.weight) {
-          const out = add(mouth, { x: 0, y: 14 });
+          const out = add(mouth, { x: 0, y: this.magnet ? 40 : 14 });
           const t = 0.06 + 0.16 * k;
+          if (this.magnet) {
+            this.jostle(ids, [c, out, goal], t, 1, null, 0, 0.7);
+            this.focusMol(ids);
+            continue;
+          }
           this.moveGroup(ids, c, [c, out], 0, t, t + 0.12, 1, 'even');
           this.jostle(ids, [out, goal], t + 0.12, 1, region, 0, 0.7);
         }
@@ -6512,7 +7325,9 @@ class Ctx {
    * holds against the pull; the bond then closes that gap in the instant, as a magnet takes a piece of iron.
    */
   contact(a: string, b: string, plain: number): number {
-    if (!this.instant || METALS.has(a) || METALS.has(b)) return plain;
+    if (!this.instant || ((METALS.has(a) || METALS.has(b)) && !this.magnet)) return plain;
+    // (magnet: nothing bonds outward: a metal waits further off than its bond is long too.)
+    if (METALS.has(a) || METALS.has(b)) return this.script.steps.some((s) => s.cmds.some((c) => c.op === 'ligand')) ? Math.max(plain, bondLength(a, b, 1) * 1.32) : plain;
     return Math.max(plain, bondLength(a, b, 1) * 1.4);
   }
 
@@ -6634,6 +7449,14 @@ class Ctx {
         g.forEach((id) => placed.add(id));
       }
     }
+    if (this.magnet && this.oneEvent()) {
+      this.shareMoves(before, pre);
+      this.partBoth(before, pre);
+      this.cutOff = [];
+      this.fifth.clear();
+      this.shapeWater(before);
+      return;
+    }
     // 완전히 떨어진 조각만 반응면 바깥으로 보낸다. 결합이 남은 분자는 돌리지 않는다.
     for (const g of groups) {
       if (!g.some((id) => this.touched.has(id)) || g.some((id) => this.drift.some((d) => d.ids.includes(id)))) continue;
@@ -6651,6 +7474,81 @@ class Ctx {
     this.cutOff = [];
     this.fifth.clear();
     if (this.follow && this.instant) this.partTwo(before);
+    this.shapeWater(before);
+  }
+
+  /** Whether nothing holds these atoms where they are: no solid, no wall, no enzyme. */
+  loose(ids: string[]): boolean {
+    const held = new Set([...[...this.w.crystals.values()].flat(), ...this.seated(), ...this.w.sites.flatMap((s) => (s.occupant ? [s.occupant] : []))]);
+    return !ids.some((id) => {
+      const a = this.w.atoms.get(id)!;
+      return a.lattice || a.sei || a.gone || held.has(id) || this.causalMotion.has(id) || !!this.pieceOf(id) || this.w.proteins.some((p) => p.holds && (p.holds.wall === id || p.holds.axle === id));
+    });
+  }
+
+  /** What a body weighs: all its atoms together (body.ts, weightOf). */
+  weigh(ids: string[]): number {
+    return ids.reduce((sum, id) => sum + weightOf(this.w.atoms.get(id)!.el), 0);
+  }
+
+  /**
+   * CompileOptions.magnet: two that take hold of each other draw each other, and each goes by the weight of the other. (The layout has
+   * left the one where it was and brought the other all the way.)
+   */
+  shareMoves(before: World, pre: Map<string, Vec>): void {
+    const done = new Set<string>();
+    for (const [k, b] of this.w.bonds) {
+      if (before.bonds.has(k) || done.has(b.a) || !before.atoms.has(b.a) || !before.atoms.has(b.b)) continue;
+      const comp = component(this.w, b.a);
+      comp.forEach((id) => done.add(id));
+      if (this.drift.some((d) => d.ids.some((id) => comp.includes(id))) || !comp.every((id) => pre.has(id)) || !this.loose(comp)) continue;
+      const W = this.weigh(comp);
+      const by = comp.reduce((s, id) => add(s, scale(sub(pre.get(id)!, this.w.atoms.get(id)!), weightOf(this.w.atoms.get(id)!.el) / W)), { x: 0, y: 0 });
+      if (Math.hypot(by.x, by.y) > 40) continue;
+      for (const id of comp) shift(this.w.atoms.get(id)!, by);
+    }
+  }
+
+  /**
+   * CompileOptions.magnet: two that were bonded and are so no more throw each other off, both of them, each by the weight of the
+   * other: by the pair that is now the one's own. Two charges of one kind go further; two unlike ones draw each other back.
+   */
+  partBoth(before: World, pre: Map<string, Vec>): void {
+    const at = (id: string) => this.w.atoms.get(id)!;
+    const cuts = [...before.bonds].filter(([k, b]) => !this.w.bonds.has(k) && this.w.atoms.has(b.a) && this.w.atoms.has(b.b)).map(([, b]) => b)
+      .sort((p, q) => Number(at(p.a).el === 'H' || at(p.b).el === 'H') - Number(at(q.a).el === 'H' || at(q.b).el === 'H'));
+    const seen = new Set<string>(), ways = new Map<string, { ids: string[]; by: Vec; back: number }>();
+    for (const b of cuts) {
+      const [p, q] = [component(this.w, b.a), component(this.w, b.b)];
+      const name = [[...p].sort()[0], [...q].sort()[0]].sort().join(' ');
+      if (p.includes(b.b) || seen.has(name) || (at(b.a).crowd && at(b.b).crowd)) continue;
+      seen.add(name);
+      // (What has been let go to carry something off is thrown by itself: condensation.)
+      if ([...p, ...q].some((id) => this.drift.some((d) => d.ids.includes(id)))) continue;
+      const [mp, mq] = [this.weigh(p), this.weigh(q)], like = componentCharge(this.w, p) * componentCharge(this.w, q);
+      // (Two between which an atom has gone over are further apart by its way already.)
+      const passed = [b.a, b.b].some((id) => neighbors(before, id).length === 1 && neighbors(this.w, id).length > 0);
+      // (Unlike ones draw each other back only where the charges face each other, not round what lies between.)
+      const faces = (id: string, comp: string[], to: string) => comp.some((x) => formalCharge(this.w, at(x)) !== 0 && (x === id || at(id).el === 'H' || dist(at(x), at(to)) < dist(at(id), at(to)) + 14));
+      const draws = like < 0 && faces(b.a, p, b.b) && faces(b.b, q, b.a);
+      const long = draws ? 12 : 84 - (passed ? 16 : 0) + 40 * Math.sqrt(Math.max(0, like));
+      const u = norm(sub(pre.get(b.a) ?? at(b.a), pre.get(b.b) ?? at(b.b)));
+      for (const [ids, dir, share] of [[p, 1, mq / (mp + mq)], [q, -1, mp / (mp + mq)]] as const) {
+        if (!this.loose(ids)) continue;
+        const key = [...ids].sort()[0], had = ways.get(key) ?? { ids: [...ids], by: { x: 0, y: 0 }, back: 0 };
+        had.back += draws ? 44 * clamp(share, 0.12, 0.85) : 0;
+        had.by = add(had.by, scale(u, dir * long * clamp(share, 0.12, 0.85)));
+        ways.set(key, had);
+      }
+    }
+    for (const { ids, by, back } of ways.values()) {
+      const far = Math.min(Math.hypot(by.x, by.y), 130);
+      if (far + back >= 5) this.drift.push({ ids, from: sub(centerOf(this.w, ids), scale(norm(by), 10)), plain: true, far, light: true, back });
+    }
+  }
+
+  /** The other H of a water that is being made goes to where the shape of a water has it. */
+  shapeWater(before: World): void {
     for (const d of this.drift) {
       if (d.plain) continue;
       const oxygen = d.ids.find((id) => this.w.atoms.get(id)!.el === 'O');
@@ -6750,12 +7648,19 @@ class Ctx {
     return moved;
   }
 
+  /** Whether pairs change hands in this step, all in one instant (CompileOptions.instant). */
+  oneEvent(): boolean {
+    const A = this.A;
+    return this.instant && !!A.phase && (A.arrows.some((ar) => ar.kind === 'pair' && ar.src && ar.dst) || !!A.shifts?.length
+      || A.arrows.some((ar) => ar.kind === 'single' && ar.src && ar.dst && (ar.src.kind === 'bond' || ar.dst.kind === 'bond')));
+  }
+
   /** 접근 경로 뒤에 반응을 잇는다. H 전달과 완성된 물 이동은 서로 다른 구간이다. */
   tightMotion(before: World, start: Map<string, Vec>): void {
     const A = this.A;
     if (A.phase) {
       A.phase.c0 = Math.max(A.phase.c0, A.phase.b1);
-      if (this.drift.length) A.phase.c1 = Math.max(A.phase.c0 + 0.12, 0.70);
+      if (this.drift.some((d) => !d.light)) A.phase.c1 = Math.max(A.phase.c0 + 0.12, 0.70);
     }
     let aside: { id: string; on: string }[] = [];
     // (Two that are both + or both −, once nothing holds them together, throw each other further off.)
@@ -6783,9 +7688,7 @@ class Ctx {
     // A hand-over by reach is quick: reaching, snapping across and settling take about three
     // quarters of a second, and what it sets off (the ion left behind going its way) follows at once.
     // One event (CompileOptions.instant): the same for every step in which pairs change hands.
-    const pairs = A.arrows.some((ar) => ar.kind === 'pair' && ar.src && ar.dst) || !!A.shifts?.length
-      || A.arrows.some((ar) => ar.kind === 'single' && ar.src && ar.dst && (ar.src.kind === 'bond' || ar.dst.kind === 'bond'));
-    const event = this.instant && !!A.phase && pairs;
+    const event = this.oneEvent();
     if (this.instant && A.phase) A.instant = this.reach || 'firm';
     const chained = this.follow && event ? [...A.arrows.flatMap((ar) => (ar.src && ar.dst ? [{ src: ar.src, dst: ar.dst }] : [])), ...(A.shifts ?? [])] : [];
     const row = chainOf(chained, (id) => this.w.atoms.get(id)?.el === 'H');
@@ -6801,7 +7704,7 @@ class Ctx {
     /** (flow) When the last bond that breaks in this event has let go, as a part of its window. */
     const parted = this.flow && event ? chained.flatMap((m, i) => (m.src.kind === 'bond' && !this.w.bonds.has(bondKey(m.src.a, m.src.b!)) ? [{ ids: [m.src.a, m.src.b!], f: momentOf(GIVES, this.reachBy, row[i], lastInRow, next) }] : [])) : [];
     const lets = parted.length ? Math.max(...parted.map((x) => x.f)) : undefined;
-    if ((this.reach && A.phase && handed.size && !A.shifts?.length && !this.drift.length) || (event && A.phase)) {
+    if ((this.reach && A.phase && handed.size && !A.shifts?.length && !this.drift.some((d) => !d.light)) || (event && A.phase)) {
       const was = A.phase.b1 - A.phase.b0;
       const now = Math.min(was, 0.27);
       A.phase.b1 = A.phase.b0 + now;
@@ -6811,6 +7714,13 @@ class Ctx {
     }
     // (Weight: where nothing changes hands, room is made when the first thing arrives that needs it, not before.)
     const c0 = A.phase?.c0 ?? (this.weight ? Math.min(A.strike ?? 1, this.firstHit, 0.72) : 0), c1 = A.phase?.c1 ?? 1;
+    /** The part of the step in which its time is shown slowly, so that the reaction can be seen. */
+    const instant = event ? [{ from: A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * this.reachBy.snap, to: A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * this.reachBy.hit, seconds: (this.solo ? SEEN_SOLO : this.intact ? SEEN_WHOLE : SEEN) * (1 + lastInRow * next) }] : [];
+    // (magnet: the time, in seconds, by which what is pushed or drawn in the instant goes its way: what is shown slowly has to be seen to move.)
+    const clock = this.magnet && event ? slowed({ duration: A.duration, slow: instant }) : (t: number) => t * A.duration;
+    this.clock = clock;
+    this.thrownOff = new Set(this.magnet && event ? this.drift.flatMap((d) => d.ids) : []);
+    this.slowEnd = instant.length ? instant[0].to + 0.004 : 0;
     const prefix = new Map([...A.tracks].map(([id, tr]) => [id, tr.map((k) => ({ ...k }))]));
     // One event: the atoms of a molecule in which a bond is new, or has changed its order, are at
     // their new places in the instant (they clack to the new distance and ring a little), by the
@@ -6859,7 +7769,7 @@ class Ctx {
       if (known) return known;
       const comp = component(this.w, id);
       const way = Math.max(...comp.map((x) => (start.has(x) ? dist(start.get(x)!, this.w.atoms.get(x)!) : 0)));
-      const f = flung(way, (c1 - c0) * A.duration);
+      const f = this.pace('push', way, (c1 - c0) * A.duration);
       comp.forEach((x) => paces.set(x, f));
       return f;
     };
@@ -6961,6 +7871,8 @@ class Ctx {
     // What it holds, and what is coming to it, goes by it; it is on its way for good once its last bond has let go.)
     const recoils = new Map<string, Vec>();
     const pushedAt = new Map<{ ids: string[] }, number>();
+    // (magnet: what is let go while it still has an atom to take is drawn round to that: from when, until when.)
+    const drawnRound = new Map<{ ids: string[] }, { go: number; there: number; kick: number }>();
     if (this.whole && event) for (const d of this.drift) {
       const cuts = parted.filter((x) => d.ids.includes(x.ids[0]) !== d.ids.includes(x.ids[1])).sort((p, q) => p.f - q.f);
       const cut = cuts.find((x) => x.ids.every((id) => start.has(id) && !handed.has(id)));
@@ -6972,6 +7884,30 @@ class Ctx {
       const line = sub(spot(own, go), spot(other, go));
       const room = element(this.w.atoms.get(own)!.el).r + element(this.w.atoms.get(other)!.el).r + PAIR_ROOM;
       const off = scale(norm(line), clamp(room - Math.hypot(line.x, line.y), 0, 14));
+      const takes = this.magnet ? d.ids.find((id) => handed.has(id) && d.ids.includes(handed.get(id)!) && letBy(id) !== undefined) : undefined;
+      if (takes) {
+        const there = b0 + (b1 - b0) * landsAt(this.reachBy, letBy(takes)!, lastInRow, next), by = handed.get(takes)!;
+        // The push takes it by the atom that was held, off its middle: it is kicked round, until the electrons on its free side are drawn to the atom.
+        const own = d.ids.filter((id) => before.atoms.has(id) && !handed.has(id)), W = this.weigh(own), n = norm(line);
+        const c = own.reduce((s, id) => add(s, scale(spot(id, go), weightOf(this.w.atoms.get(id)!.el) / W)), { x: 0, y: 0 }), arm = sub(spot(cut.ids.find((id) => d.ids.includes(id))!, go), c);
+        drawnRound.set(d, { go, there, kick: (arm.x * n.y - arm.y * n.x < 0 ? -1 : 1) * KICK });
+        // It springs off a little further than its pair needs, and is drawn back, round and over to the atom, which comes to it.
+        const spring = scale(norm(line), Math.max(9, Math.hypot(off.x, off.y) + 3));
+        const to = sub(spot(takes, go), add(spot(by, go), spring)), gap = Math.hypot(to.x, to.y) - dist(this.w.atoms.get(takes)!, this.w.atoms.get(by)!);
+        const over = scale(norm(to), clamp(0.4 * gap, 0, 9));
+        const [s0, s1] = [clock(go), clock(there)];
+        pushedAt.set(d, go);
+        for (const id of d.ids) {
+          if (!before.atoms.has(id)) continue;
+          recoils.set(id, add(spring, over));
+          if (handed.has(id)) continue;
+          const was = A.tracks.get(id) ?? [{ t: 0, x: before.atoms.get(id)!.x, y: before.atoms.get(id)!.y }];
+          const ts = [...new Set([...was.map((k) => k.t), ...moments.map((f) => b0 + (b1 - b0) * f), 1])].filter((t) => t > go).sort((p, q) => p - q);
+          const u = (t: number) => carried(clock(t) - s0, 0.075, 0.03), v = (t: number) => Math.pow(clamp((clock(t) - s0) / Math.max(1e-6, s1 - s0), 0, 1), 2.4);
+          A.tracks.set(id, [...was.filter((k) => k.t < go), { t: go, ...trackPos(was, go) }, ...ts.map((t) => ({ t, ...add(trackPos(was, t), add(scale(spring, u(t)), scale(over, v(t)))) }))]);
+        }
+        continue;
+      }
       if (Math.hypot(off.x, off.y) < 0.5) continue;
       pushedAt.set(d, go);
       for (const id of d.ids) {
@@ -6984,6 +7920,9 @@ class Ctx {
         A.tracks.set(id, [...was.filter((k) => k.t < go), { t: go, ...trackPos(was, go) }, ...ts.map((t) => ({ t, ...add(trackPos(was, t), scale(off, u(t))) }))]);
       }
     }
+    for (const l of this.leans.splice(0)) this.sway(l.ids.filter((id) => this.w.atoms.has(id)), l.at);
+    for (const l of this.recoil.splice(0)) this.knock(l.ids.filter((id) => this.w.atoms.has(id)), l.dir, l.hit, 1.8);
+    if (this.magnet && event) this.strain(before, chained.filter((_, i) => row[i] === 0));
     // 상대 원자 경로가 완성된 뒤 전달한다. 앞선 경로가 있어도 빠뜨리지 않는다.
     const jolts: { ids: string[]; at: () => Vec; dir: Vec; hit: number; amp: number; springy: boolean }[] = [];
     const placeAt = (id: string, t: number) => () => (A.tracks.has(id) ? trackPos(A.tracks.get(id)!, t) : this.w.atoms.get(id)!);
@@ -7074,7 +8013,19 @@ class Ctx {
     }
     // (One event: the other H of the water swings to its place from the instant on, quickly, while the water is already thrown off.)
     const swinging = new Map<string, { oxygen: string; off: Vec; angle: number }>();
-    const swung = (t: number): number => {
+    /** How far it has gone round to its new shape (as a part of the way), and how far (radians) it has been kicked aside besides. */
+    const goesRound = (t: number, oxygen: string, angle: number): number => {
+      const s = swung(t, oxygen);
+      return typeof s === 'number' ? angle * s : angle * s.round + s.kick;
+    };
+    const swung = (t: number, oxygen: string): number | { round: number; kick: number } => {
+      // (magnet: the electrons on its free side are drawn to the atom it is to take, and turn it round to that. It swings past a little, and is held.)
+      const round = [...drawnRound].find(([d]) => d.ids.includes(oxygen))?.[1];
+      if (round) {
+        const x = (clock(t) - clock(round.go)) / Math.max(1e-6, clock(round.there) - clock(round.go));
+        const drawn = x < 1 ? x * x * (2.2 - 1.2 * x) : 1 + 0.13 * Math.exp(-2.4 * (x - 1)) * Math.sin(6 * (x - 1));
+        return x <= 0 ? 0 : { round: drawn, kick: round.kick * carried(x, 0.16, 0.07) * (1 - drawn) };
+      }
       const from = A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * (this.solo ? this.reachBy.hit : this.reachBy.snap);
       return 1 - Math.pow(1 - clamp((t - from) / Math.max(1e-9, Math.max(A.phase!.b1, c1) + 0.1 - from), 0, 1), 2);
     };
@@ -7089,7 +8040,7 @@ class Ctx {
       if (this.follow && event) at.push(...moments.filter((f) => f > K.snap && f < K.hit).map((f) => A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * f));
       for (const t of at.sort((p, q) => p - q)) {
         const center = A.tracks.has(oxygen) ? trackPos(A.tracks.get(oxygen)!, t) : this.w.atoms.get(oxygen)!;
-        tr.push({ t, ...add(center, rotate(off, angle * (event ? swung(t) : gentle((t - w0) / (w1 - w0))))) });
+        tr.push({ t, ...add(center, rotate(off, event ? goesRound(t, oxygen, angle) : angle * gentle((t - w0) / (w1 - w0)))) });
       }
       if (event) swinging.set(hydrogen, { oxygen, off, angle });
       A.tracks.set(hydrogen, tr);
@@ -7158,6 +8109,10 @@ class Ctx {
       }
       // (One event: what the reaction lets go is thrown off as it happens, not after everything has settled.)
       const t0 = goes !== undefined ? goes : event ? c0 + 0.015 : Math.max(c1, A.phase?.b1 ?? 0);
+      if (this.magnet && event) {
+        this.throwOff(d.ids, delta, recoils.get(d.ids.find((id) => recoils.has(id)) ?? '') ?? { x: 0, y: 0 }, t0, clock, moments.map((f) => A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * f), before, d.back);
+        continue;
+      }
       const formedAt = new Map(d.ids.map((id) => [id, { x: this.w.atoms.get(id)!.x, y: this.w.atoms.get(id)!.y }]));
       for (const id of d.ids) {
         const at = this.w.atoms.get(id)!;
@@ -7178,7 +8133,7 @@ class Ctx {
           when.sort((p, q) => p - q);
         }
         for (const t of when) {
-          tr.push({ t, ...add(sw ? add(Of, rotate(sw.off, sw.angle * swung(t))) : own ? trackPos(own, t) : add(formed, off), scale(sub(delta, off), leave((t - t0) / (1 - t0)))) });
+          tr.push({ t, ...add(sw ? add(Of, rotate(sw.off, goesRound(t, sw.oxygen, sw.angle))) : own ? trackPos(own, t) : add(formed, off), scale(sub(delta, off), leave((t - t0) / (1 - t0)))) });
         }
         shift(at, delta);
         A.tracks.set(id, tr);
@@ -7220,7 +8175,7 @@ class Ctx {
         // (The same for those that go into an electrode or come out of one, one after another: pairs.ts, plateElectrons.)
         const n = A.arrows.filter((ar) => ar.free && !(ar.src && ar.dst)).length, turnOf = ((b1 - b0) * 0.8) / n;
         A.slow = Array.from({ length: n }, (_, i) => b0 + ((b1 - b0) * (i + 0.8)) / n).map((to) => ({ from: to - turnOf * (1 - HOP_WAIT), to, seconds: SEEN_LEAP }));
-      } else if (event) A.slow = [{ from: b0 + (b1 - b0) * this.reachBy.snap, to: b0 + (b1 - b0) * this.reachBy.hit, seconds: (this.solo ? SEEN_SOLO : this.intact ? SEEN_WHOLE : SEEN) * (1 + lastInRow * next) }];
+      } else if (event) A.slow = instant;
     }
     if (this.weight) {
       // The more heat the reaction gives off, the harder everything is knocked.
@@ -7249,6 +8204,82 @@ class Ctx {
   }
 
   /**
+   * CompileOptions.magnet: while the pull between two that are to react grows, both lean into it, harder and harder, each by the
+   * weight of the other, as far as their old bonds let them. In the instant that goes over into what they then do.
+   */
+  strain(before: World, first: { src: ElectronEnd; dst: ElectronEnd }[]): void {
+    const { b0, b1 } = this.A.phase!, K = this.reachBy, done = new Set<string>();
+    for (const m of first) {
+      if (m.dst.kind !== 'bond' || !m.dst.b) continue;
+      const [a, b] = [m.dst.a, m.dst.b];
+      if (!before.atoms.has(a) || !before.atoms.has(b)) continue;
+      const [p, q] = [component(before, a), component(before, b)].map((ids) => ids.filter((id) => this.w.atoms.has(id)));
+      if (p.includes(b) || [...p, ...q].some((id) => done.has(id))) continue;
+      [...p, ...q].forEach((id) => done.add(id));
+      const [mp, mq] = [this.weigh(p), this.weigh(q)], u = norm(sub(before.atoms.get(b)!, before.atoms.get(a)!));
+      for (const [ids, dir, share] of [[p, 1, mq / (mp + mq)], [q, -1, mp / (mp + mq)]] as const) {
+        if (!this.loose(ids)) continue;
+        const by = scale(u, dir * STRAIN * clamp(share, 0.15, 0.85));
+        this.sway(this.group(ids), (t) => {
+          const f = (t - b0) / (b1 - b0);
+          return scale(by, f <= K.start || f >= K.hit ? 0 : f <= K.snap ? Math.pow((f - K.start) / (K.snap - K.start), 2.6) : 1 - smooth((f - K.snap) / (K.hit - K.snap)));
+        });
+      }
+    }
+  }
+
+  /**
+   * CompileOptions.magnet: what the reaction has let go is thrown off from `t0` on by what it was bonded to, to `delta` from where
+   * it was formed (it has been pushed off by `off` already). The push takes it by the atom that was bonded there: the further that
+   * is from its middle, the more it turns.
+   */
+  throwOff(ids: string[], delta: Vec, off: Vec, t0: number, clock: (t: number) => number, fine: number[], before: World, back = 0): void {
+    const A = this.A, at = (id: string) => this.w.atoms.get(id)!;
+    const still = new Map([...before.atoms].map(([id, a]) => [id, { x: a.x, y: a.y }]));
+    const spot = (id: string, t: number): Vec => (A.tracks.has(id) ? trackPos(A.tracks.get(id)!, t) : still.get(id) ?? at(id));
+    const heavy = (P: (id: string) => Vec): Vec => {
+      const W = ids.reduce((s, id) => s + weightOf(at(id).el), 0);
+      return ids.reduce((s, id) => add(s, scale(P(id), weightOf(at(id).el) / W)), { x: 0, y: 0 });
+    };
+    const way = sub(delta, off), long = Math.hypot(way.x, way.y), wide = this.breadth(ids);
+    // Which of its atoms was held last, and by what (of several: all of them push).
+    const held = ids.flatMap((id) => (before.atoms.has(id) ? neighbors(before, id).filter((n) => !ids.includes(n.id) && this.w.atoms.has(n.id)).map((n) => [id, n.id] as const) : []));
+    const c = heavy((id) => spot(id, t0));
+    let turn = held.reduce((s, [id, by]) => {
+      const p = spot(id, t0), n = norm(sub(p, spot(by, t0)));
+      return s + ((p.x - c.x) * n.y - (p.y - c.y) * n.x) / held.length;
+    }, 0) * (0.4 * long) / (wide * wide);
+    if (ids.length > 1) {
+      turn += new Rng(`thrown ${[...ids].sort()[0]} ${A.index}`).range(-0.3, 0.3);
+      // (Hardly anything is hit so well through its middle that it does not turn at all.)
+      turn = clamp(Math.sign(turn || 1) * Math.max(Math.abs(turn), 0.45 * Math.min(1, 26 / wide)), -2.1, 2.1);
+    } else turn = 0;
+    // (Not so far round that it comes to lie against something.)
+    const rest = [...this.w.atoms.values()].filter((x) => !x.crowd && !x.gone && !ids.includes(x.id));
+    const c1 = heavy(at), laid = (by: number) => new Map(ids.map((id) => [id, add(add(c1, delta), rotate(sub(at(id), c1), by))]));
+    const tight = (by: number) => [...laid(by)].reduce((s, [id, p]) => s + rest.reduce((m, x) => m + Math.max(0, element(at(id).el).r + element(x.el).r + 12 - dist(p, x)), 0) + Math.max(0, 20 - p.x, p.x + 20 - this.stage.width, 20 - p.y, p.y + 20 - this.stage.height), 0);
+    const least = Math.min(...[1, 0.7, 0.4, 0, -0.4].map((k) => tight(turn * k)));
+    turn *= [1, 0.7, 0.4, 0, -0.4].find((k) => tight(turn * k) <= least + 0.5)!;
+    const s0 = clock(t0), all = clock(1) - s0, tau = slowing(long, all), whole = carried(all, tau), spun = carried(all, 1.3 * tau);
+    const times = [...new Set([...fine, ...ids.flatMap((id) => (A.tracks.get(id) ?? []).map((k) => k.t)), ...Array.from({ length: 241 }, (_, i) => t0 + ((1 - t0) * i) / 240)])].filter((t) => t > t0 && t <= 1).sort((p, q) => p - q);
+    const own = new Map(ids.map((id) => [id, reader(A.tracks.get(id), still.get(id) ?? at(id))]));
+    const tracks = new Map(ids.map((id) => [id, [...(A.tracks.get(id) ?? [{ t: 0, ...(still.get(id) ?? at(id)) }]).filter((k) => k.t < t0), { t: t0, ...spot(id, t0) }] as Keyframe[]]));
+    for (const t of times) {
+      const P = new Map(ids.map((id) => [id, { ...own.get(id)!(t) }]));
+      const m = heavy((id) => P.get(id)!), s = clock(t) - s0;
+      // (`back`: the push is over at once, and what draws the two to each other goes on: it comes back.)
+      const more = back ? back * returned(s * Math.max(1, 0.98 / Math.max(0.1, all))) : 0;
+      const go = add(scale(way, carried(s, tau) / whole), scale(norm(way), more)), by = (turn * carried(s, 1.3 * tau)) / spun;
+      for (const id of ids) tracks.get(id)!.push({ t, ...add(add(m, go), rotate(sub(P.get(id)!, m), by)) });
+    }
+    const end = laid(turn);
+    for (const id of ids) {
+      A.tracks.set(id, tracks.get(id)!);
+      Object.assign(at(id), end.get(id)!);
+    }
+  }
+
+  /**
    * CompileOptions.grip: electrons have gone over one by one, and what gave them is now + and what took
    * them −. The two were only near each other; now they draw each other, and in the next moment they touch.
    */
@@ -7268,7 +8299,7 @@ class Ctx {
       [...p, ...q].forEach((id) => seen.add(id));
       const [m, n] = [p, q].map((ids) => ids.reduce((sum, id) => sum + weightOf(this.w.atoms.get(id)!.el), 0));
       const u = norm(sub(y, x));
-      const end = Math.min(1, at + 0.2 / this.secs);
+      const end = Math.min(1, at + (this.magnet ? clamp(way / 130, 0.32, 0.6) : 0.2) / this.secs);
       for (const [ids, by] of [[p, scale(u, (way * n) / (m + n))], [q, scale(u, (-way * m) / (m + n))]] as const) {
         const c = centerOf(this.w, ids);
         this.moveGroup(this.group(ids), c, [c, add(c, by)], 0, at, end, 1, 'pull');
@@ -7939,6 +8970,31 @@ function gentle(t: number): number {
  *  - 'glide': goes by itself. Soon up to speed, then a long slowing down.
  *  - 'even': starts and stops alike (a turn on the spot).
  */
+/** What goes on along a path while it is still going from the last knock (jostle): `law` gives how far (px) after so many seconds. */
+interface Onward {
+  path: Vec[];
+  from: number;
+  to: number;
+  law: (s: number) => number;
+  /** How far (radians) it turns on the way. */
+  turn?: number;
+  /** It turns by `by` until it is so far on its way (`in`, a part of it), goes on like that up to `out`, and only then turns by `turn`. */
+  aim?: { by: number; in: number; out: number };
+}
+/** A way without corners. */
+const smoothWay = (path: Vec[]): Vec[] => (path.length < 3 ? path : rounded(resample(path, path.length), 3));
+/** (magnet) Out of a wheel that lets it go and on to what draws it: soon under way, slower in the water, and faster again as it comes near. */
+const drawnOn: Pace = (() => {
+  const v = (u: number) => smooth(clamp(u / 0.16, 0, 1)) * (1 - 0.45 * Math.sin(Math.PI * u)) * (1 + 0.5 * u ** 4);
+  const f = [0];
+  for (let i = 1; i <= 400; i++) f.push(f[i - 1] + v((i - 0.5) / 400));
+  return (u: number) => {
+    const x = clamp(u, 0, 1) * 400, i = Math.min(399, Math.floor(x));
+    return lerp(f[i], f[i + 1], x - i) / f[400];
+  };
+})();
+/** A molecule of two atoms in a gas (ensemble). */
+interface Mol2 { atoms: [string, string]; kind: 'A' | 'B' | 'P'; c: Vec; v: Vec; ang: number; spin: number }
 type Feel = 'pull' | 'push' | 'glide' | 'even';
 /** The fraction of the way after a fraction of the time. */
 type Pace = (u: number) => number;
@@ -7990,6 +9046,29 @@ function drawn(way: number): (u: number) => number {
     return 1 + give * Math.exp(-4.5 * y) * Math.sin(10 * y) * (1 - y);
   };
 }
+
+/** How far (radians) what is let go is kicked round by the push, before what it is to take draws it back. */
+const KICK = 0.62;
+/** How far (px) two that are about to react lean into the pull between them while their old bonds still hold. */
+const STRAIN = 4;
+/**
+ * The seconds that have gone by for what is on its way, at each moment of a step whose time is shown slowly here and there: there it
+ * goes by SEEN_TO_GO of the time that is seen, and after it, little by little, by all of it again.
+ */
+function slowed(step: { duration: number; slow: { from: number; to: number; seconds: number }[] }): (t: number) => number {
+  const seen = seenTime(step), all = seen.at(1), N = 1600;
+  const parts = step.slow.map((s) => [seen.at(s.from), seen.at(s.to)]);
+  const rate = (s: number) => Math.min(1, ...parts.map(([a, b]) => (s < a ? 1 - (1 - SEEN_TO_GO) * smooth(clamp((s - a + 0.12) / 0.12, 0, 1)) : s <= b ? SEEN_TO_GO : SEEN_TO_GO + (1 - SEEN_TO_GO) * smooth(clamp((s - b) / 0.5, 0, 1)))));
+  const gone = [0];
+  for (let i = 1; i <= N; i++) gone.push(gone[i - 1] + (rate(((i - 0.5) / N) * all) * all) / N);
+  return (t) => {
+    const x = clamp(seen.at(clamp(t, 0, 1)) / all, 0, 1) * N, i = Math.min(N - 1, Math.floor(x));
+    return lerp(gone[i], gone[i + 1], x - i);
+  };
+}
+
+/** What is pushed in the instant that is shown slowly: how much of the time that is given to the eye there its motion has (0: none, 1: all of it). */
+const SEEN_TO_GO = 0.5;
 
 /** How far those round an atom have gone to make room for one that has come the part f of its way: only as it comes near. */
 const madeRoom = (f: number): number => smooth(clamp((f - 0.4) / 0.6, 0, 1));

@@ -13,6 +13,7 @@
 import { ELECTRONEGATIVITY, METALS as METAL_ELS, element, isPart } from '../chem/elements';
 import { electronDomains } from '../chem/geometry';
 import { AFTERGLOW, NEXT_AT, bodyGoes, hopFlight, hopTurn, inTurn, onTurn, plateSlot, reachOf, reachPairs, snatchPairs, trackAt, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
+import { needle } from '../engine/forces';
 import { component, formalCharge, type Atom, type World } from '../engine/world';
 import { add, clamp, dist, fromAngle, lerp, lerpV, norm, perp, scale, smooth, sub, type Vec } from '../util/math';
 import { GIVE_UP, pressedPouch, pullAt, pulledPouch, squeezed, tinted } from './pouch';
@@ -77,6 +78,8 @@ export interface PairsInput {
   flow?: boolean;
   /** The scene was compiled with CompileOptions.whole: a pair that has been let go keeps clear of the atom it was shared with. */
   whole?: boolean;
+  /** The scene was compiled with CompileOptions.magnet: the electrons of a lone atom swing round to what draws them as soon as it does. */
+  magnet?: boolean;
   /** What attracts is told by the pouch of the electrons alone, which is sucked toward the other atom (pouch.ts). Needs `follow`. */
   sucked?: boolean;
 }
@@ -1228,6 +1231,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
    * after): its electrons turn there smoothly through the step instead of snapping round.
    * Returns the turn to apply to the after-world's directions, or null if this is not such an atom.
    */
+  const roundTo = (secs: number): number => (inp.magnet ? (inp.t >= 1 ? 1 : lerp(needle(inp.t * secs - 0.08), 1, smooth(clamp((inp.t - 0.8) / 0.2, 0, 1)))) : smooth(clamp(inp.t, 0, 1)));
   const facing = (id: string): number | null => {
     if (!step) return null;
     const b = step.before.atoms.get(id);
@@ -1236,7 +1240,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const fb = b.face ?? -Math.PI / 4;
     const fz = z.face ?? -Math.PI / 4;
     if (fb === fz || b.lp !== z.lp || b.rad !== z.rad || (adjacency(step.after).get(id) ?? []).length || (adjacency(step.before).get(id) ?? []).length) return null;
-    return -angDelta(fb, fz) * (1 - smooth(clamp(inp.t, 0, 1)));
+    return -angDelta(fb, fz) * (1 - roundTo(step.duration));
   };
   const bend = (id: string): { angle: number; single: boolean }[] | null => {
     const b = step!.before.atoms.get(id);
@@ -1249,7 +1253,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       let way = m.get(id);
       if (way === undefined) m.set(id, (way = goRound(step!.before, step!.after, id, domainsOf(step!.before, id), domainsOf(step!.after, id))));
       if (!way || way.every((d) => Math.abs(d.by) < 0.02)) return null;
-      const u = smooth(clamp(inp.t, 0, 1));
+      const u = roundTo(step!.duration);
       return way.map((d) => {
         const [from, to] = [aimOf(step!.before, id, d.from, pos), aimOf(step!.after, id, d.to, pos)];
         return { angle: from + (d.by + angDelta(d.by, to - from)) * u, single: d.n === 1 };

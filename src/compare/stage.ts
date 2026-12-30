@@ -59,6 +59,8 @@ export class Stage {
   whole = true;
   /** Molecules turn and are pushed off like magnet blocks, and travel by forces (CompileOptions.magnet). Off: as it was before that. */
   magnet = true;
+  /** Nothing stops for a reaction: time runs evenly (CompileOptions.even). Off: the instant in slow motion, as it was before that. */
+  even = true;
   /** How a pull is told: by the sucked pouch of the electrons, or by lines from the one to the other (DrawOptions.pull). */
   pull: 'pouch' | 'lines' = 'pouch';
   /** How far (s) the time of the scene has fallen behind the clock on the wall. */
@@ -103,6 +105,7 @@ export class Stage {
       flow: pairs && this.look === 'clear' && this.flow,
       whole: pairs && this.look === 'clear' && this.whole,
       magnet: pairs && this.look === 'clear' && this.magnet,
+      even: pairs && this.look === 'clear' && this.even,
     });
     if (res.timeline) {
       this.src = src;

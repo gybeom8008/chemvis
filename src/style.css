@@ -462,7 +462,7 @@ body[data-tab='learn'] .work {
 /*
  * One column under the title, every part with the same edges: the stage, and under it the caption
  * and the controls as one panel. The legend stands beside them where there is room; narrower than
- * that it is behind its button, which sits on the stage at its bottom left.
+ * that, or when it has been put away, it is behind its button, which sits on the stage at its bottom left.
  */
 .viewer {
   display: grid;
@@ -502,6 +502,7 @@ body[data-tab='learn'] .work {
 
 @container (min-width: 760px) {
   .legend-side {
+    --beside: 1;
     display: block;
     /* As the screen narrows, so does the legend; its rows wrap. */
     width: clamp(184px, 24cqw, 280px);
@@ -509,6 +510,29 @@ body[data-tab='learn'] .work {
   .legend-wrap {
     display: none;
   }
+  .viewer.no-legend .legend-side {
+    display: none;
+  }
+  .viewer.no-legend .legend-wrap {
+    display: block;
+  }
+}
+
+/* Puts the legend beside the stage away. */
+.lg-hide {
+  position: sticky;
+  top: -4px;
+  float: right;
+  width: 32px;
+  height: 32px;
+  margin: -4px -8px 0 6px;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: var(--r-sm);
+}
+
+.viewer.no-legend {
+  column-gap: 0;
 }
 
 .viewer.is-empty .legend-side:empty {

@@ -39,7 +39,7 @@ import { passing, attracted, buffeted, carried, gathered, returned, slowing, thr
 import { GROOVES, IN, NOTCH, NOTCH_SECS, OUT, STROKE, WHEEL, pressOf, seenAt, shut, turnAt } from './enzyme';
 import { SEAT, along, behind, homing, inRelay, legOf, onWay, seatAt, tripsOf, wayOf, wireOf, type Relay, type Trip, relayBox } from './relay';
 import type { ArrowAnim, ElectronEnd, Keyframe, NoteTarget, StepAnim, Timeline } from './timeline';
-import { ACROSS, GIVES, HOP_WAIT, PAIR_ROOM, NEXT_AT, NEXT_SOLO, SEEN, SEEN_LEAP, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, freedAt, hopProgress, inTurn, landsAt, momentOf, reachAt, reachOf, seenTime, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
+import { ACROSS, GIVES, HOP_WAIT, PAIR_ROOM, profileOf, NEXT_AT, NEXT_SOLO, SEEN, SEEN_LEAP, SEEN_SOLO, SEEN_WHOLE, SNATCH, bubbleRise, chainOf, freedAt, hopProgress, inTurn, landsAt, momentOf, reachAt, reachOf, seenTime, snatchAt, tallyBox, trackAt as trackPos, type Reach, type ReachKind } from './timeline';
 import {
   type LeftBehind,
   sameFormula,
@@ -355,6 +355,12 @@ export interface CompileOptions {
    *  - Whatever travels has a weight: it gathers speed, bends where it is knocked, turns as it goes, and comes to rest.
    */
   magnet?: boolean;
+  /**
+   * With `magnet`: nothing stops for a reaction (docs/plan/depiction.md 2.21). The time of a step runs evenly from its beginning to its
+   * end. That electrons change place can be followed because it has the time in the step that this takes, and while it goes on the water,
+   * what has been let go and all the rest go on as well.
+   */
+  even?: boolean;
 }
 
 export function compile(src: string, opts: CompileOptions = {}): CompileResult {
@@ -412,6 +418,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
   ctx.flow = ctx.solo && !!opts.flow;
   ctx.whole = ctx.flow && !!opts.whole;
   ctx.magnet = ctx.whole && !!opts.magnet;
+  ctx.even = ctx.magnet && !!opts.even;
   ctx.selectionPass = selectionPass;
   ctx.reference = reference;
   ctx.errors.push(...ast.errors);
@@ -477,7 +484,7 @@ function compileScene(src: string, opts: CompileOptions, selectionPass: boolean,
 
   if (ctx.errors.length) return { timeline: null, errors: ctx.errors, warnings: ctx.warnings };
   return {
-    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(ctx.flow ? { flow: true } : {}), ...(ctx.whole ? { whole: true } : {}), ...(ctx.magnet ? { magnet: true } : {}) },
+    timeline: { title: title || '제목 없는 장면', stage, initial, steps, warnings: ctx.warnings, ...(ctx.follow ? { follow: true } : {}), ...(ctx.intact ? { intact: true } : {}), ...(ctx.solo ? { solo: true } : {}), ...(ctx.flow ? { flow: true } : {}), ...(ctx.whole ? { whole: true } : {}), ...(ctx.magnet ? { magnet: true } : {}), ...(ctx.even ? { even: true } : {}) },
     errors: [],
     warnings: ctx.warnings,
   };
@@ -612,7 +619,7 @@ class Ctx {
   tangible = false;
   /** See CompileOptions.reach. */
   reach: false | ReachKind = false;
-  get reachBy(): Reach { return reachOf(this.reach || 'soft'); }
+  get reachBy(): Reach { return this.anim ? profileOf(this.anim, this.reach || 'soft') : reachOf(this.reach || 'soft'); }
   /** The hand-over as something stiff and springy ('stiff', 'firm'). */
   get stiff(): boolean { return this.reach === 'stiff' || this.reach === 'firm'; }
   /** See CompileOptions.encounter. */
@@ -637,6 +644,8 @@ class Ctx {
   whole = false;
   /** See CompileOptions.magnet. */
   magnet = false;
+  /** See CompileOptions.even. */
+  even = false;
   /** The whole script: what a protein is for is known only from what is done with it later. */
   script: { header: Cmd[]; steps: StepAst[] } = { header: [], steps: [] };
   /** What changes in the middle of this step, and how it was before (StepAnim.stages). */
@@ -5534,6 +5543,14 @@ class Ctx {
     this.w.temp[r.name] = 1.6;
   }
 
+  /** How far a molecule of water turns so as to stand in a ring with others (`off`: its place, from the middle): one H (+) to the O (−) of the next, the other one out of the way. */
+  headToTail(comp: string[], off: Vec): number {
+    const atoms = comp.map((id) => this.w.atoms.get(id)!), O = atoms.find((a) => a.el === 'O')!, H = atoms.filter((a) => a.el === 'H');
+    const way = sub(scale(H.reduce((s, h) => add(s, h), { x: 0, y: 0 }), 1 / H.length), O);
+    const goal = rotate(perp(off), 0.77);
+    return Math.atan2(way.x * goal.y - way.y * goal.x, way.x * goal.x + way.y * goal.y);
+  }
+
   /** boil : a vapour bubble forms inside the liquid, rises and bursts at the surface. */
   boil(a: string[]): void {
     const S = this.needSurface('boil');
@@ -5579,9 +5596,13 @@ class Ctx {
       const p2 = add(top, off);
       if (this.weight) {
         // Torn off its neighbours into the growing hole, up with it, and out as it bursts.
-        this.moveGroup(comp, c, [c, p1], this.rng.range(-2, 2), 0.02 + 0.03 * i, riseStart, 1, 'push');
-        this.moveGroup(comp, p1, [p1, p2], 0.6 * (i % 2 ? 1 : -1), riseStart, burst, 1, (u) => bubbleRise(u, true));
-        const fan = { x: clamp(top.x + (rank[i] - (k - 1) / 2) * (300 / k) + this.rng.range(-25, 25), air.x + 40, air.x + air.w - 40), y: goal.y };
+        const any = this.rng.range(-2, 2);
+        this.moveGroup(comp, c, [c, p1], this.magnet && k > 1 ? this.headToTail(comp, off) : any, 0.02 + (this.magnet ? 0.018 * (i / k) : 0.03 * i), riseStart, 1, 'push');
+        this.moveGroup(comp, p1, [p1, p2], this.magnet ? 0.2 : 0.6 * (i % 2 ? 1 : -1), riseStart, burst, 1, (u) => bubbleRise(u, true));
+        // (magnet: so far from each other that they do not touch as they spin.)
+        const gap = this.magnet ? 105 : 300 / k, wide = this.magnet ? (gap * (k - 1)) / 2 : 0, stray = this.rng.range(-25, 25);
+        const mid = this.magnet ? clamp(top.x, air.x + 40 + wide, Math.max(air.x + 40 + wide, air.x + air.w - 40 - wide)) : top.x;
+        const fan = { x: clamp(mid + (rank[i] - (k - 1) / 2) * gap + stray * (this.magnet ? 0.3 : 1), air.x + 40, air.x + air.w - 40), y: goal.y };
         this.moveGroup(comp, p2, [p2, fan], this.rng.range(-3, 3), burst, 1, 1, 'push');
       } else {
         this.moveGroup(comp, c, [c, p1], this.rng.range(-2, 2), 0, riseStart);
@@ -7024,7 +7045,8 @@ class Ctx {
     const secs = this.secs;
     const far = Math.max(60, dist(c0[0], c0[1]) - reach[0] - reach[1]);
     // As two bodies go that push each other off by their charge: slower and slower, and off again as fast as they came.
-    const NEAR = 24, SOFT = 16, COME = 0.95, MEET = 1.9, TAU = 0.42;
+    // (even: the push reaches further, so that it is seen to slow them down, stop them and throw them back, without time running slower.)
+    const NEAR = this.even ? 20 : 24, SOFT = this.even ? 46 : 16, COME = this.even ? 0.8 : 0.95, MEET = 1.9, TAU = this.even ? 0.6 : 0.42;
     const speed = Math.sqrt((far - NEAR + SOFT) ** 2 - SOFT ** 2) / (MEET - COME);
     // (magnet: they turn as they are knocked together, and not before.)
     const TURN = 1.45;
@@ -7060,7 +7082,7 @@ class Ctx {
       this.focusMol(ids);
     });
     this.facePushed(ca, cb);
-    if (this.follow) this.A.slow = [{ from: (MEET - 0.14) / secs, to: (MEET + 0.1) / secs, seconds: 0.9 }];
+    if (this.follow && !this.even) this.A.slow = [{ from: (MEET - 0.14) / secs, to: (MEET + 0.1) / secs, seconds: 0.9 }];
   }
 
   /** osmosis [n] : water moves across toward the side with more dissolved particles. */
@@ -7655,9 +7677,85 @@ class Ctx {
       || A.arrows.some((ar) => ar.kind === 'single' && ar.src && ar.dst && (ar.src.kind === 'bond' || ar.dst.kind === 'bond')));
   }
 
+  /**
+   * CompileOptions.even. Each of `parts` of the step gets as many seconds as it says, and the step is so much longer. All that has been
+   * laid out in the step keeps its own pace, before and after them. What is on its way right through one of them has nothing to do with
+   * what happens there: it goes on, a little slower, and does not wait. Gives back where a moment of the step is now.
+   */
+  makeTime(parts: { from: number; to: number; seconds: number }[]): (t: number) => number {
+    const A = this.A, D = A.duration;
+    const more = parts.map((p) => Math.max(0, p.seconds - (p.to - p.from) * D)), all = D + more.reduce((s, x) => s + x, 0);
+    const now = (t: number) => (t * D + parts.reduce((s, p, i) => s + more[i] * clamp((t - p.from) / Math.max(1e-9, p.to - p.from), 0, 1), 0)) / all;
+    const through = (a: number, b: number) => parts.some((p) => a < p.from - 1e-6 && b > p.to + 1e-6);
+    const map = (a: number, b: number) => (through(a, b) ? (t: number) => (t <= a || t >= b ? now(t) : lerp(now(a), now(b), (t - a) / (b - a))) : now);
+    const done = new Set<string>();
+    for (const id of A.tracks.keys()) {
+      if (done.has(id)) continue;
+      const ids = (this.w.atoms.has(id) ? component(this.w, id) : [id]).filter((x) => A.tracks.has(x));
+      ids.forEach((x) => done.add(x));
+      let [a, b] = [1, 0];
+      for (const x of ids) {
+        const tr = A.tracks.get(x)!;
+        for (let i = 1; i < tr.length; i++) if (dist(tr[i - 1], tr[i]) > 1e-3) [a, b] = [Math.min(a, tr[i - 1].t), Math.max(b, tr[i].t)];
+      }
+      const to = map(a, b);
+      for (const x of ids) A.tracks.set(x, A.tracks.get(x)!.map((k) => ({ ...k, t: to(k.t) })));
+    }
+    const both = <T extends { t0: number; t1: number }>(x: T): void => { const to = map(x.t0, x.t1); [x.t0, x.t1] = [to(x.t0), to(x.t1)]; };
+    [...A.photons, ...A.flows, ...A.wires, ...A.bubbles].forEach(both);
+    for (const x of [...A.events, ...A.tally, ...this.knocks, ...this.turnsInto]) x.t = now(x.t);
+    for (const x of A.stages ?? []) x.from = now(x.from);
+    for (const x of A.turns ?? []) x.at = x.at.map(now);
+    for (const x of A.left ?? []) Object.assign(x, { from: now(x.from), ...(x.to === undefined ? {} : { to: now(x.to) }), keys: x.keys.map((k) => ({ ...k, t: now(k.t) })) });
+    for (const x of this.swims) [x.from, x.to] = [now(x.from), now(x.to)];
+    for (const d of this.draws) {
+      [d.from, d.to] = [now(d.from), now(d.to)];
+      d.waters.forEach(both);
+    }
+    for (const l of this.leans) {
+      const at = l.at;
+      const was = (t: number) => { let [lo, hi] = [0, 1]; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (now(m) < t) lo = m; else hi = m; } return (lo + hi) / 2; };
+      l.at = (t) => at(was(t));
+    }
+    for (const l of this.recoil) l.hit = now(l.hit);
+    if (A.strike !== undefined) A.strike = now(A.strike);
+    if (this.firstHit < 1) this.firstHit = now(this.firstHit);
+    if (A.phase) A.phase = { b0: now(A.phase.b0), b1: now(A.phase.b1), c0: now(A.phase.c0), ...(A.phase.c1 === undefined ? {} : { c1: now(A.phase.c1) }) };
+    A.duration = all;
+    return now;
+  }
+
+  /** CompileOptions.even. The one event of this step has the time in which it can be followed: `one` seconds for each pair, and the whole row takes `turns` times as long. Gives back how much of the step the old one is. */
+  eventHasTime(one: number, turns: number): number {
+    const A = this.A, P = A.phase!, D = A.duration, K = this.reachBy, was = P.b1 - P.b0, long = Math.min(was, 0.27);
+    P.b1 = P.b0 + long;
+    if (P.c1 !== undefined) P.c1 -= was - long;
+    P.c0 = Math.max(P.b1, P.c0 - (was - long));
+    const { b0, b1 } = P, at = (f: number) => b0 + long * f;
+    const now = this.makeTime([{ from: at(K.snap), to: at(K.hit), seconds: one * turns }]);
+    const part = (f: number) => (now(at(f)) - now(b0)) / (now(b1) - now(b0));
+    A.even = { start: part(K.start), snap: part(K.snap), hit: part(K.hit), turns };
+    return D / A.duration;
+  }
+
+  /** CompileOptions.even. The same for single electrons that leap one after another, each on its own: from atom to atom, or between an atom and an electrode. */
+  leapsHaveTime(): void {
+    const A = this.A, P = A.phase;
+    if (!P || this.oneEvent()) return;
+    const per = new Map<string, number>();
+    for (const ar of A.arrows) if (ar.kind === 'single' && ar.src && ar.dst && ar.src.kind !== 'bond' && ar.dst.kind === 'atom' && ar.dst.a !== ar.src.a) per.set(ar.src.a, (per.get(ar.src.a) ?? 0) + 1);
+    const n = per.size ? Math.max(...per.values()) : A.arrows.filter((ar) => ar.free && !(ar.src && ar.dst)).length;
+    if (!n) return;
+    const long = (P.b1 - P.b0) / n, [wait, land] = [0.8 * HOP_WAIT, 0.8], { b0 } = P;
+    const now = this.makeTime(Array.from({ length: n }, (_, i) => ({ from: b0 + long * (i + wait), to: b0 + long * (i + land), seconds: SEEN_LEAP })));
+    const part = (f: number) => (now(b0 + long * f) - now(b0)) / (now(b0 + long) - now(b0));
+    A.leap = { n, wait: part(wait), land: part(land) };
+  }
+
   /** 접근 경로 뒤에 반응을 잇는다. H 전달과 완성된 물 이동은 서로 다른 구간이다. */
   tightMotion(before: World, start: Map<string, Vec>): void {
     const A = this.A;
+    if (this.even) this.leapsHaveTime();
     if (A.phase) {
       A.phase.c0 = Math.max(A.phase.c0, A.phase.b1);
       if (this.drift.some((d) => !d.light)) A.phase.c1 = Math.max(A.phase.c0 + 0.12, 0.70);
@@ -7701,26 +7799,31 @@ class Ctx {
       const ranks = chained.flatMap((m, i) => (m.src.kind === 'bond' && [m.src.a, m.src.b].includes(id) && !(m.dst.kind === 'bond' ? [m.dst.a, m.dst.b] : [m.dst.a]).includes(id) && !this.w.bonds.has(bondKey(m.src.a, m.src.b!)) ? [row[i]] : []));
       return ranks.length ? Math.max(...ranks) : undefined;
     };
+    /** (even) The seconds of the step as it was laid out, over those that it has now. */
+    const less = this.even && event ? this.eventHasTime(SEEN_SOLO, 1 + lastInRow * next) : 1;
     /** (flow) When the last bond that breaks in this event has let go, as a part of its window. */
     const parted = this.flow && event ? chained.flatMap((m, i) => (m.src.kind === 'bond' && !this.w.bonds.has(bondKey(m.src.a, m.src.b!)) ? [{ ids: [m.src.a, m.src.b!], f: momentOf(GIVES, this.reachBy, row[i], lastInRow, next) }] : [])) : [];
     const lets = parted.length ? Math.max(...parted.map((x) => x.f)) : undefined;
     if ((this.reach && A.phase && handed.size && !A.shifts?.length && !this.drift.some((d) => !d.light)) || (event && A.phase)) {
       const was = A.phase.b1 - A.phase.b0;
-      const now = Math.min(was, 0.27);
+      const now = A.even ? was : Math.min(was, 0.27);
       A.phase.b1 = A.phase.b0 + now;
       // Stiff: what the hand-over sets off starts the moment the atom lands, like something let go under tension.
-      A.phase.c0 = this.stiff ? A.phase.b0 + now * (lets ?? this.reachBy.hit) : A.phase.b1;
-      if (A.phase.c1 !== undefined) A.phase.c1 = Math.max(A.phase.c0 + 0.2, A.phase.c1 - (was - now) - (A.phase.b1 - A.phase.c0));
+      // (even: the moment it lands, and not that in which it is let go: until then the way is its own.)
+      const lands = lets !== undefined && A.even ? lets + landsAt(this.reachBy, 0, lastInRow, next) - momentOf(GIVES, this.reachBy, 0, lastInRow, next) : lets;
+      A.phase.c0 = this.stiff ? A.phase.b0 + now * (lands ?? this.reachBy.hit) : A.phase.b1;
+      if (A.phase.c1 !== undefined) A.phase.c1 = Math.max(A.phase.c0 + 0.2 * less, A.phase.c1 - (was - now) - (A.phase.b1 - A.phase.c0));
     }
     // (Weight: where nothing changes hands, room is made when the first thing arrives that needs it, not before.)
     const c0 = A.phase?.c0 ?? (this.weight ? Math.min(A.strike ?? 1, this.firstHit, 0.72) : 0), c1 = A.phase?.c1 ?? 1;
     /** The part of the step in which its time is shown slowly, so that the reaction can be seen. */
     const instant = event ? [{ from: A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * this.reachBy.snap, to: A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * this.reachBy.hit, seconds: (this.solo ? SEEN_SOLO : this.intact ? SEEN_WHOLE : SEEN) * (1 + lastInRow * next) }] : [];
+    if (A.even) instant[0].seconds = (instant[0].to - instant[0].from) * A.duration;
     // (magnet: the time, in seconds, by which what is pushed or drawn in the instant goes its way: what is shown slowly has to be seen to move.)
-    const clock = this.magnet && event ? slowed({ duration: A.duration, slow: instant }) : (t: number) => t * A.duration;
+    const clock = this.magnet && event && !this.even ? slowed({ duration: A.duration, slow: instant }) : (t: number) => t * A.duration;
     this.clock = clock;
     this.thrownOff = new Set(this.magnet && event ? this.drift.flatMap((d) => d.ids) : []);
-    this.slowEnd = instant.length ? instant[0].to + 0.004 : 0;
+    this.slowEnd = instant.length && !this.even ? instant[0].to + 0.004 : 0;
     const prefix = new Map([...A.tracks].map(([id, tr]) => [id, tr.map((k) => ({ ...k }))]));
     // One event: the atoms of a molecule in which a bond is new, or has changed its order, are at
     // their new places in the instant (they clack to the new distance and ring a little), by the
@@ -7922,7 +8025,8 @@ class Ctx {
     }
     for (const l of this.leans.splice(0)) this.sway(l.ids.filter((id) => this.w.atoms.has(id)), l.at);
     for (const l of this.recoil.splice(0)) this.knock(l.ids.filter((id) => this.w.atoms.has(id)), l.dir, l.hit, 1.8);
-    if (this.magnet && event) this.strain(before, chained.filter((_, i) => row[i] === 0));
+    // (even: they lean in until the first of the old bonds gives, not only until the first pair sets off.)
+    if (this.magnet && event) this.strain(before, chained.filter((_, i) => row[i] === 0), this.even ? Math.min(...parted.map((x) => x.f), momentOf(0.7, this.reachBy, 0, lastInRow, next)) : undefined, momentOf(0.5, this.reachBy, 0, lastInRow, next) - this.reachBy.snap);
     // 상대 원자 경로가 완성된 뒤 전달한다. 앞선 경로가 있어도 빠뜨리지 않는다.
     const jolts: { ids: string[]; at: () => Vec; dir: Vec; hit: number; amp: number; springy: boolean }[] = [];
     const placeAt = (id: string, t: number) => () => (A.tracks.has(id) ? trackPos(A.tracks.get(id)!, t) : this.w.atoms.get(id)!);
@@ -8153,7 +8257,7 @@ class Ctx {
       const at = leaps.map((ar) => {
         const i = seen.get(ar.src!.a) ?? 0;
         seen.set(ar.src!.a, i + 1);
-        return A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * Math.min(1, (i + 0.8) / per.get(ar.src!.a)!);
+        return A.phase!.b0 + (A.phase!.b1 - A.phase!.b0) * Math.min(1, A.leap ? (i + A.leap.land) / A.leap.n : (i + 0.8) / per.get(ar.src!.a)!);
       }).sort((p, q) => p - q);
       if (at.length) {
         A.strikes = at;
@@ -8164,7 +8268,11 @@ class Ctx {
     if (this.tangible) this.heat(before);
     if (this.follow && A.phase) {
       const { b0, b1 } = A.phase;
-      if (A.strikes?.length) {
+      if (A.leap) {
+        // (Each has the time it takes: nothing is slowed down.)
+        const { n, wait, land } = A.leap, long = ((b1 - b0) * (land - wait)) / n;
+        A.slow = Array.from({ length: n }, (_, i) => b0 + ((b1 - b0) * (i + land)) / n).map((to) => ({ from: to - long, to, seconds: long * A.duration }));
+      } else if (A.strikes?.length) {
         // (A leap: what is left of the electron's turn once it has waited, timeline.ts, hopFlight.)
         const per = new Map<string, number>();
         for (const ar of A.arrows) if (ar.kind === 'single' && ar.src && ar.dst && ar.src.kind !== 'bond' && ar.dst.kind === 'atom') per.set(ar.src.a, (per.get(ar.src.a) ?? 0) + 1);
@@ -8207,7 +8315,7 @@ class Ctx {
    * CompileOptions.magnet: while the pull between two that are to react grows, both lean into it, harder and harder, each by the
    * weight of the other, as far as their old bonds let them. In the instant that goes over into what they then do.
    */
-  strain(before: World, first: { src: ElectronEnd; dst: ElectronEnd }[]): void {
+  strain(before: World, first: { src: ElectronEnd; dst: ElectronEnd }[], gives?: number, over = 0): void {
     const { b0, b1 } = this.A.phase!, K = this.reachBy, done = new Set<string>();
     for (const m of first) {
       if (m.dst.kind !== 'bond' || !m.dst.b) continue;
@@ -8222,6 +8330,7 @@ class Ctx {
         const by = scale(u, dir * STRAIN * clamp(share, 0.15, 0.85));
         this.sway(this.group(ids), (t) => {
           const f = (t - b0) / (b1 - b0);
+          if (gives !== undefined) return scale(by, 1.5 * (f <= K.start ? 0 : f <= gives ? Math.pow((f - K.start) / (gives - K.start), 2) : 1 - smooth(clamp((f - gives) / over, 0, 1))));
           return scale(by, f <= K.start || f >= K.hit ? 0 : f <= K.snap ? Math.pow((f - K.start) / (K.snap - K.start), 2.6) : 1 - smooth((f - K.snap) / (K.hit - K.snap)));
         });
       }

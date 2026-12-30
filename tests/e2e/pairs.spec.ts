@@ -55,7 +55,7 @@ test('pairs style: electrons that go from atom to atom leave one at a time, and 
   expect((await charges()).sort()).toEqual(['+', '+']);
   expect(await svg.locator('.etrail').count()).toBe(1);
   // At the end of the change both have arrived: Zn2+ and neutral Cu.
-  await seek(page, 2, 0.56);
+  await seek(page, 2, 0.8);
   expect(await charges()).toEqual(['2+']);
 });
 

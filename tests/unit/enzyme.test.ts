@@ -236,7 +236,7 @@ describe('a phosphate that is joined or cut', { timeout: 60000 }, () => {
     const s = tl.steps[7], P = named(tl.initial, 'p', 'P');
     const near = (id: string) => [...s.before.bonds.values()].filter((b) => b.a === id || b.b === id).map((b) => (b.a === id ? b.b : b.a));
     const come = [...s.after.bonds.values()].filter((b) => b.a === P || b.b === P).map((b) => (b.a === P ? b.b : b.a)).find((x) => !near(P).includes(x))!;
-    const hit = s.strike! * 0.98, p = at(s, P, hit);
+    const hit = s.slow![0].from * 0.99, p = at(s, P, hit);
     const angs = [...near(P), come].map((x) => at(s, x, hit)).map((x) => (Math.atan2(x.y - p.y, x.x - p.x) * 180) / Math.PI).sort((a, b) => a - b);
     expect(angs).toHaveLength(5);
     angs.forEach((a, i) => expect(Math.abs((i ? a - angs[i - 1] : a + 360 - angs[4]) - 72)).toBeLessThan(4));

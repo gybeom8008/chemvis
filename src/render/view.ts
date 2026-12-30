@@ -5,7 +5,7 @@
 import { prettyFormula, prettyText } from '../chem/format';
 import { METALS, bondLength, element, writtenOn, writtenSize } from '../chem/elements';
 import { electronDomains, lonePairAngles } from '../chem/geometry';
-import { bubbleRise, plateSlot, rateAt, seenTime, reachOf, reachPairs, tallyBox, trackAt, type ArrowAnim, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
+import { bubbleRise, plateSlot, rateAt, seenTime, profileOf, reachPairs, tallyBox, trackAt, type ArrowAnim, type NoteTarget, type StepAnim, type Timeline } from '../engine/timeline';
 import { allComponents, component, formalCharge, oxidationState, type Atom, type Lens, type World } from '../engine/world';
 import { inRegion } from '../stage/stages';
 import {
@@ -609,7 +609,12 @@ export class StageView {
     }
 
     // Attractions between molecules (hydrogen bonds, ion–water).
-    if (opt.lens.attract) out.push(this.attractions(atoms, pos, basePos, chargeWorld, topo));
+    // (Molecules of a vapour hold on to nothing: those in a bubble, and those of the air above the surface.)
+    if (opt.lens.attract) {
+      const boils = step?.bubbles.some((b) => t > b.t0 + 0.2 * (b.t1 - b.t0)), top = tl.stage.surfaceY;
+      const gas = (a: Atom) => !!a.crowd && ((!!boils && step!.focus.has(a.id)) || (tl.magnet && top !== undefined && basePos.get(a.id)!.y < top - 14));
+      out.push(this.attractions(atoms.filter((a) => !gas(a)), pos, basePos, chargeWorld, topo));
+    }
 
     // Focus rings.
     if (step) {
@@ -657,13 +662,13 @@ export class StageView {
     if (clear && step) {
       // Heat first, then wakes: both lie under the molecules, which stay in sight at the very moment they change.
       if (opt.heat !== false) out.push(heatUnder(step, t, this.uid));
-      out.push(...wakes(step, t, atoms, opacity, !!tl.follow, !!tl.magnet));
+      out.push(...wakes(step, t, atoms, opacity, !!tl.follow, !!tl.magnet && !tl.even));
     }
     if (pairs) out.push(...drawSolids(step?.before ?? topo, step ? after : topo, pos, !step ? 1 : pre ? 0 : during ? prog : 1, (n) => !!tl.stage.electrodes?.[n]));
     // Charge as light: under the atoms and their electrons, so that it reads as something the
     // place has rather than a thing of its own. While charges change, the light changes with them.
     // (CompileOptions.solo: the charge of a whole molecule is told anew as the last pair that changes it comes to rest, not on the way.)
-    const told = (ids: string[]): number => pairs?.told?.(ids) ?? (during && step?.instant ? reachPairs(frac, reachOf(step.instant)).charge : prog);
+    const told = (ids: string[]): number => pairs?.told?.(ids) ?? (during && step?.instant ? reachPairs(frac, profileOf(step, step.instant)).charge : prog);
     if (glow) {
       const turn = smooth(clamp((prog - 0.4) / 0.6, 0, 1));
       const lights: string[] = [];
@@ -716,7 +721,7 @@ export class StageView {
         if (op < 0.03) continue;
         lights.push(`<circle class="glow" fill="url(#${this.uid}-${q > 0 ? 'pos' : 'neg'})" cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(r)}" opacity="${op.toFixed(2)}"/>`);
       }
-      if (clear) lights.push(...this.shine(step, atoms, pos, eye > 0 ? (id) => opacity(id) * (1 - 0.7 * eye) : opacity, !step ? tl.initial : stage ? chargeWorld : pre ? step.before : during ? null : after, during && step ? (tl.solo && step.instant ? told : step.instant ? reachPairs(frac, reachOf(step.instant)).charge : pairs?.turn ?? prog) : born, born < 1 ? last! : undefined));
+      if (clear) lights.push(...this.shine(step, atoms, pos, eye > 0 ? (id) => opacity(id) * (1 - 0.7 * eye) : opacity, !step ? tl.initial : stage ? chargeWorld : pre ? step.before : during ? null : after, during && step ? (tl.solo && step.instant ? told : step.instant ? reachPairs(frac, profileOf(step, step.instant)).charge : pairs?.turn ?? prog) : born, born < 1 ? last! : undefined));
       if (lights.length && clear) {
         // Strong at the atom's edge, gone a good way out: a light round the ion, not a ring that would read as one more atom.
         const grad = (id: string) => `<radialGradient id="${this.uid}-${id}" class="glow-${id}"><stop offset="0.3" stop-opacity="0.85"/><stop offset="0.55" stop-opacity="0.5"/><stop offset="0.78" stop-opacity="0.16"/><stop offset="1" stop-opacity="0"/></radialGradient>`;
@@ -938,15 +943,17 @@ export class StageView {
       for (const a of atoms) {
         const p = pos.get(a.id)!;
         const r = element(a.el).r;
-        const keepOff = [...(pairs?.avoid?.get(a.id) ?? []), ...this.touching(after, a.id)];
+        // (What it touches in a solid stands where the world has it: turned along with the atom, or its trembling would choose the place anew.)
+        const beside = this.touching(after, a.id), flying = pairs?.avoid?.get(a.id) ?? [];
+        const freeIn = (w: World) => stableFreeAngle(w, a.id, pos, beside.length && w.atoms.has(a.id) ? [...flying, ...beside.map((x) => x + turnOf(w, a.id, pos))] : [...flying, ...beside]);
         // Where the badge sits: decided once from the world's own coordinates and turned with the
         // molecule, so that it does not hop about.
         const at = (w: World, sweep = true) => {
-          let ang = stableFreeAngle(w, a.id, pos, keepOff);
+          let ang = freeIn(w);
           if (sweep && during && step && step.before.atoms.has(a.id) && after.atoms.has(a.id)) {
             // While the atom's surroundings change, the badge goes round from its old place to its new one.
-            const from = stableFreeAngle(step.before, a.id, pos, keepOff);
-            const to = stableFreeAngle(after, a.id, pos, keepOff);
+            const from = freeIn(step.before);
+            const to = freeIn(after);
             let d = to - from;
             while (d > Math.PI) d -= Math.PI * 2;
             while (d < -Math.PI) d += Math.PI * 2;
@@ -1252,6 +1259,13 @@ export class StageView {
     // Molecules that come up in this step are not in the world before it.
     const late = step && early && step.appear.size ? wholes(step.after).filter((c) => c.ids.every((id) => step.appear.has(id))) : [];
     const c0 = opt.clock * 6.283;
+    // (CompileOptions.even: while electrons change place, what takes part in it does not stand still. It is held together, so it drifts
+    // and rocks as one thing: each goes over from its own stirring into that, and out of it again.)
+    const inst = tl.even && step?.slow?.length && change!.changed.size && !evented ? { from: step.slow[0].from, to: step.slow.at(-1)!.to } : null;
+    const since = !inst ? 0 : (t < inst.from ? t - inst.from : t > inst.to ? t - inst.to : 0) * step!.duration;
+    const as1 = !inst ? 0 : since < 0 ? 1 - smooth(clamp((-since - 0.03) / Math.max(0.05, Math.min(0.5, inst.from * step!.duration - 0.03)), 0, 1))
+      : 1 - smooth(clamp((since - 0.12) / Math.max(0.05, Math.min(0.7, (1 - inst.to) * step!.duration - 0.12)), 0, 1));
+    const together: string[] = [];
     for (const c of [...list, ...late]) {
       const ps: Vec[] = [];
       for (const id of c.ids) {
@@ -1269,10 +1283,16 @@ export class StageView {
         const dt = (t - change!.at) * step.duration;
         env = dt < 0 ? smooth(clamp((-dt - 0.03) / Math.max(0.05, Math.min(0.5, change!.at * step.duration - 0.03)), 0, 1))
           : smooth(clamp((dt - 0.12) / Math.max(0.05, Math.min(0.7, (1 - change!.at) * step.duration - 0.12)), 0, 1));
+        if (inst) {
+          env = 1 - as1;
+          together.push(...c.ids);
+        }
         if (step.instant && dt < 0 && w1 > w0) {
-          const K = reachOf(step.instant);
+          const K = profileOf(step, step.instant);
           const strain = clamp(((t - w0) / (w1 - w0) - K.start) / (K.snap - K.start), 0, 1);
           shiver = 1.25 * strain * strain;
+          // (It holds against the pull until the electrons go over, and no longer.)
+          if (inst) shiver *= 1 - smooth(clamp((t - inst.from) / (0.5 * ((inst.to - inst.from) / (K.turns ?? 1))), 0, 1));
         }
       }
       let amp = 1.3 * temp * env;
@@ -1314,6 +1334,15 @@ export class StageView {
         if (!p) continue;
         const x = p.x - mid.x;
         const y = p.y - mid.y;
+        pos.set(id, { x: mid.x + x * cos - y * sin + dx, y: mid.y + x * sin + y * cos + dy });
+      }
+    }
+    if (as1 > 0 && together.length) {
+      const own = together.filter((id) => pos.has(id)), mid = centroid(own.map((id) => pos.get(id)!));
+      const [dx, dy] = [1.7 * as1 * Math.sin(c0 * 0.62 + 0.4) + 0.6 * as1 * Math.sin(c0 * 1.21), 1.7 * as1 * Math.cos(c0 * 0.71 + 1.3) + 0.6 * as1 * Math.sin(c0 * 1.37 + 2)];
+      const rock = 0.022 * as1 * Math.sin(c0 * 0.53 + 2.2), [cos, sin] = [Math.cos(rock), Math.sin(rock)];
+      for (const id of own) {
+        const p = pos.get(id)!, x = p.x - mid.x, y = p.y - mid.y;
         pos.set(id, { x: mid.x + x * cos - y * sin + dx, y: mid.y + x * sin + y * cos + dy });
       }
     }

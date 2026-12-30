@@ -12,11 +12,11 @@
  */
 import { ELECTRONEGATIVITY, METALS as METAL_ELS, element, isPart } from '../chem/elements';
 import { electronDomains } from '../chem/geometry';
-import { AFTERGLOW, NEXT_AT, bodyGoes, hopFlight, hopTurn, inTurn, onTurn, plateSlot, reachOf, reachPairs, snatchPairs, trackAt, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
+import { AFTERGLOW, NEXT_AT, bodyGoes, hopFlight, hopTurn, inTurn, leapAt, onTurn, plateSlot, profileOf, reachPairs, snatchPairs, trackAt, type ArrowAnim, type ElectronEnd, type StepAnim, type Timeline } from '../engine/timeline';
 import { needle } from '../engine/forces';
 import { component, formalCharge, type Atom, type World } from '../engine/world';
 import { add, clamp, dist, fromAngle, lerp, lerpV, norm, perp, scale, smooth, sub, type Vec } from '../util/math';
-import { GIVE_UP, pressedPouch, pullAt, pulledPouch, squeezed, tinted } from './pouch';
+import { GIVE_UP, bowedPouch, pressedPouch, pullAt, pulledPouch, squeezed } from './pouch';
 
 export interface PairWin {
   pre: boolean;
@@ -1492,9 +1492,9 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       // (Its electrons are on their way: there is nothing left to be drawn on.)
       if (seat && !body && !step!.before.atoms.get(neg)?.lattice && !packed.has(neg)) continue;
       if (!seat || !body) {
-        // (No electrons are drawn on it: what it holds bulges out of its edge.)
-        const ang = angOf(pn, to);
-        const s = pulledPouch({ foot: add(pn, fromAngle(ang, R(neg) - 3)), ang, long: 1, wide: 14, up: 3, bulge: true }, { ...pull, op: Math.min(1, f * 2) });
+        // (No electrons are drawn on it: what it holds swells out along its edge.)
+        const ang = angOf(pn, to), r = R(neg), half = 0.8;
+        const s = bowedPouch({ from: add(pn, fromAngle(ang - half, r - 6)), to: add(pn, fromAngle(ang + half, r - 6)), ang, wide: 6, lift: (r - 6) * (1 - Math.cos(half)) }, { ...pull, op: Math.min(1, f * 2) });
         edges.push(s.edge);
         under.push(s.fill, s.lines);
         continue;
@@ -1503,17 +1503,13 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       // (A pair that is about to go is drawn twice, the second time in the colour of what moves: both are drawn on.)
       const twins = seat.also ? [{ body: seat.also }] : seat.bulge ? [...strands.values()].flat().filter((s) => s.body !== body && dist(s.c, seat.c) < 0.5) : (seats.get(neg) ?? []).filter((s) => s.body && s.body !== body && angDist(s.ang, seat.ang) < 0.02);
       if (seat.bulge) {
-        // Out of the side of the strand, from its middle line; the strand itself takes on the colour.
-        const s = pulledPouch({ foot: seat.c, ang: seat.ang, long: 2.5, wide: 15.5, up: 0, bulge: true }, { ...pull, op: body.op });
+        // Two atoms hold it: all of it bends to what draws it.
         for (const b of [body, ...twins.map((x) => x.body!)]) {
-          if (!b.cls.includes('hot')) {
-            edges[b.edge] = edges[b.edge].replace('<line ', `<line style="stroke:${tinted('pouch-edge', pull.tint)}" `);
-            under[b.fill] = under[b.fill].replace('<line ', `<line style="stroke:${tinted('pouch', pull.tint)}" `);
-          }
-          shift(b, scale(u, 2.6 * f));
+          const s = bowedPouch({ from: b.foot, to: b.end, ang: seat.ang, wide: b.w }, { ...pull, id: `${pull.id}${b === body ? '' : 't'}`, tint: b.cls.includes('hot') ? 1 : tint, cls: b.cls, op: b.op });
+          edges[b.edge] = s.edge;
+          under[b.fill] = s.fill + s.lines;
+          shift(b, s.up);
         }
-        edges.push(s.edge);
-        under.push(s.fill, s.lines);
         continue;
       }
       for (const b of [body, ...twins.map((x) => x.body!)]) {
@@ -1765,7 +1761,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const slot = plateSlot(el, f.slot);
       const p0 = f.dir === 'toPlate' ? ar.p0 : slot;
       const p1 = f.dir === 'toPlate' ? slot : ar.p1;
-      const turn = ((win.frac - i / n) * n) / 0.8;
+      const turn = leapAt(step, win.frac, i, n);
       const u = win.pre ? 0 : win.post ? 1 : hopFlight(turn, !!step.instant, !!inp.whole);
       const gone = u > 0.02;
       const there = u >= 0.999;
@@ -1938,7 +1934,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const span = new Map<ArrowAnim, [number, number]>();
   const nShift = step?.shifts?.length ?? 0;
   // One event (StepAnim.instant): every pair of the step holds until the same instant and changes in it.
-  const K = step?.instant ? reachOf(step.instant) : null;
+  const K = step?.instant ? profileOf(step, step.instant) : null;
   for (const [i, sh] of (step?.shifts ?? []).entries()) {
     // The source's lone pair is chosen by the direction of p0: toward the atom it will join.
     const other = sh.dst.kind === 'bond' ? (sh.dst.a === sh.src.a ? sh.dst.b! : sh.dst.a) : sh.dst.a;
@@ -2176,7 +2172,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const S = ar.src!;
     const D = ar.dst!;
     const h = handedBy(ar);
-    if (h) return h.reach ? reachPairs(lf, reachOf(h.reach)) : snatchPairs(lf);
+    if (h) return h.reach ? reachPairs(lf, profileOf(step!, h.reach)) : snatchPairs(lf);
     // An electron the handed atom keeps (it swings from the old partner to the new one, as when a
     // radical takes an H) goes across with the atom, in the snap: not ahead of it, where it would
     // cut across the pair that is reaching.
@@ -2184,7 +2180,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
       const kept = [S.a, S.b!].find((x) => x === D.a || x === D.b);
       const hk = kept ? snatched.get(kept) : undefined;
       if (hk?.reach && hk.reach !== 'soft') {
-        const c = reachPairs(lf, reachOf(hk.reach)).charge;
+        const c = reachPairs(lf, profileOf(step!, hk.reach)).charge;
         return { take: c, let: c };
       }
     }
@@ -2240,9 +2236,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
   const leap = new Map<Move, number>();
   for (const list of perSource.values()) {
     list.forEach((m, i) => {
-      const t0 = i / list.length;
-      // Each flight ends a little before the next begins: a beat in which the charges can be read.
-      const turn = ((win.frac - t0) * list.length) / 0.8;
+      const turn = leapAt(step, win.frac, i, list.length);
       flight.set(m, win.during ? hopFlight(turn, !!K, whole) : e);
       leap.set(m, win.during ? hopTurn(turn) : e);
     });
@@ -2535,7 +2529,7 @@ export function drawPairs(inp: PairsInput): PairsOutput {
     const [S, D] = [m.ar.src!, m.ar.dst!];
     const how = S.kind !== 'bond' ? 'take' : D.kind === 'atom' ? 'leave' : 'swing';
     const h = handedBy(m.ar);
-    const w = bodyGoes(how, clockOf(m.ar, win.frac), h?.reach ? reachOf(h.reach) : K, m.pair, inp.flow, whole);
+    const w = bodyGoes(how, clockOf(m.ar, win.frac), h?.reach ? profileOf(step!, h.reach) : K, m.pair, inp.flow, whole);
     ways.set(m, w);
     if (D.kind === 'bond') joined.set(keyOf(D.a, D.b!), w.charge);
     for (const [E, room] of [[S, w.room], [D, w.room]] as const) {

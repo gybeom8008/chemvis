@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { element } from '../../src/chem/elements';
 import { compile } from '../../src/engine/compile';
-import { ACROSS, GIVES, NEXT_AT, PAIR_ROOM, SEEN_LEAP, momentOf, reachOf, trackAt, type StepAnim, type Timeline } from '../../src/engine/timeline';
+import { ACROSS, GIVES, NEXT_AT, PAIR_ROOM, SEEN_LEAP, momentOf, profileOf, trackAt, type StepAnim, type Timeline } from '../../src/engine/timeline';
 import { StageView } from '../../src/render/view';
 import { CHAPTERS } from '../../src/tutorial/chapters';
 import { EXAMPLES } from '../../src/tutorial/examples';
@@ -25,10 +25,9 @@ const drawer = (tl: Timeline) => {
     return parts['.dyn'].innerHTML;
   };
 };
-const K = reachOf('firm');
 const at = (s: StepAnim, id: string, t: number) => (s.tracks.has(id) ? trackAt(s.tracks.get(id)!, t) : (s.after.atoms.get(id) ?? s.before.atoms.get(id))!);
 const apart = (s: StepAnim, a: string, b: string, t: number) => Math.hypot(at(s, a, t).x - at(s, b, t).x, at(s, a, t).y - at(s, b, t).y);
-const moment = (s: StepAnim, rank: number, x: number) => s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * momentOf(x, K, rank, Math.max(0, ...(s.chain ?? [])), s.next ?? NEXT_AT);
+const moment = (s: StepAnim, rank: number, x: number) => s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * momentOf(x, profileOf(s, 'firm'), rank, Math.max(0, ...(s.chain ?? [])), s.next ?? NEXT_AT);
 /** The pairs that are left behind on one of their two atoms, with the other atom and their place in the row. */
 const letGo = (s: StepAnim) =>
   [...s.arrows.filter((a) => a.kind === 'pair' && a.src && a.dst).map((a) => ({ src: a.src!, dst: a.dst! })), ...(s.shifts ?? [])].flatMap(({ src, dst }, i) => {
@@ -178,7 +177,8 @@ describe('electrons that come out of an electrode', () => {
     tl.steps.forEach((s, k) => {
       const list = s.arrows.filter((ar) => ar.free);
       if (!list.length) return;
-      expect(s.slow!.map((w) => w.seconds), `${k + 1}`).toEqual(list.map(() => SEEN_LEAP));
+      expect(s.slow!.length, `${k + 1}`).toBe(list.length);
+      for (const w of s.slow!) expect(w.seconds, `${k + 1}`).toBeCloseTo(SEEN_LEAP, 6);
       if (list[0].free!.dir !== 'fromPlate') return;
       seen++;
       const id = list[0].free!.atom, disc = discsOf(draw(k, s.phase!.b1 - 1e-4)).find((a) => a.id === id)!;

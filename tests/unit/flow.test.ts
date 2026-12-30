@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { compile } from '../../src/engine/compile';
 import { element } from '../../src/chem/elements';
-import { bodyGoes, freedAt, GIVES, landsAt, momentOf, NEXT_SOLO, REACH_FIRM, reachAt, trackAt, type StepAnim, type Timeline } from '../../src/engine/timeline';
+import { bodyGoes, freedAt, GIVES, landsAt, momentOf, NEXT_SOLO, profileOf, REACH_FIRM, reachAt, trackAt, type StepAnim, type Timeline } from '../../src/engine/timeline';
 import { pressedPouch } from '../../src/render/pouch';
 import { StageView } from '../../src/render/view';
 import { CHAPTERS, sceneOf } from '../../src/tutorial/chapters';
@@ -36,7 +36,7 @@ const movesOf = (s: StepAnim) => [...s.arrows.flatMap((ar) => (ar.src && ar.dst 
 const at = (s: StepAnim, id: string, t: number) => (s.tracks.has(id) ? trackAt(s.tracks.get(id)!, t) : (s.after.atoms.get(id) ?? s.before.atoms.get(id))!);
 const apart = (s: StepAnim, a: string, b: string, t: number) => { const [p, q] = [at(s, a, t), at(s, b, t)]; return Math.hypot(p.x - q.x, p.y - q.y); };
 /** The moment (0..1 of the step) at which the pair with place `rank` has gone the part `x` of its way. */
-const when = (s: StepAnim, rank: number, x: number) => s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * momentOf(x, K, rank, Math.max(0, ...(s.chain ?? [])), s.next);
+const when = (s: StepAnim, rank: number, x: number) => s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * momentOf(x, profileOf(s, 'firm'), rank, Math.max(0, ...(s.chain ?? [])), s.next);
 /** The bonds that break in a step as a pair (or an electron) of theirs is left with one of the two atoms, the last to go of each. */
 const breaks = (s: StepAnim) => movesOf(s).flatMap((m, i) => {
   if (m.src.kind !== 'bond' || m.dst.kind !== 'atom') return [];
@@ -60,13 +60,18 @@ describe('electrons that come push off those that are there', () => {
     }
   });
 
-  it('the last bond that breaks: the two fly apart in the moment it lets go, and never come back', () => {
+  it('the last bond that breaks: the two fly apart in the moment it lets go, and never come back to one another', () => {
     for (const { key, s } of steps) {
       const last = breaks(s).reduce((p, q) => (q.rank > p.rank ? q : p));
       const go = when(s, last.rank, GIVES), end = s.slow!.at(-1)!.to;
       const n = 12, gaps = Array.from({ length: n + 1 }, (_, i) => apart(s, last.a, last.b, go + ((end - go) * i) / n));
       expect(gaps[n] - gaps[0], key).toBeGreaterThan(1.5);
-      for (let i = 1; i <= n; i++) expect(gaps[i] - gaps[i - 1], `${key} ${i}`).toBeGreaterThan(-0.4);
+      // While the change goes on they only part. When what was handed over is with its taker, a + and a − left behind may draw
+      // nearer again (H3O+ and Cl−), but never to where they let go.
+      const row = Math.max(0, ...(s.chain ?? [])), lands = s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * landsAt(profileOf(s, 'firm'), last.rank, row, s.next);
+      for (let i = 0; i <= 20; i++) expect(apart(s, last.a, last.b, Math.min(end, lands) + ((1 - Math.min(end, lands)) * i) / 20), `${key} after`).toBeGreaterThan(gaps[0] + 1.5);
+      // (But for the trembling of the atom on the bond that has caught it.)
+      for (let i = 1; i <= n; i++) if (go + ((end - go) * i) / n <= lands) expect(gaps[i] - gaps[i - 1], `${key} ${i}`).toBeGreaterThan(-0.8);
     }
   });
 
@@ -77,7 +82,7 @@ describe('electrons that come push off those that are there', () => {
       if (!held) continue;
       seen++;
       const there = apart(s, h.id, h.to, 1), last = Math.max(0, ...(s.chain ?? []));
-      const lands = s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * landsAt(K, held.rank, last, s.next);
+      const lands = s.phase!.b0 + (s.phase!.b1 - s.phase!.b0) * landsAt(profileOf(s, 'firm'), held.rank, last, s.next);
       expect(lands, key).toBeLessThan(s.slow!.at(-1)!.to);
       expect(Math.abs(apart(s, h.id, h.to, lands) - there), key).toBeLessThan(3);
       expect(apart(s, h.id, h.to, when(s, held.rank, GIVES)) - there, key).toBeGreaterThan(4);
@@ -97,14 +102,17 @@ describe('electrons that come push off those that are there', () => {
   });
 
   it('the way of the atom has no jump in it', () => {
-    for (const last of [0, 1, 3]) for (let rank = 0; rank <= last; rank++) {
-      let was = freedAt(0, K, rank, last, NEXT_SOLO);
+    // (Also where the instant has its own time in the step: StepAnim.even.)
+    const even = profileOf({ even: { start: 0.04, snap: 0.25, hit: 0.85, turns: 2 } }, 'firm');
+    for (const k of [K, even]) for (const last of [0, 1, 3]) for (let rank = 0; rank <= last; rank++) {
+      let was = freedAt(0, k, rank, last, NEXT_SOLO);
       for (let i = 1; i <= 20000; i++) {
-        const now = freedAt(i / 20000, K, rank, last, NEXT_SOLO);
+        const now = freedAt(i / 20000, k, rank, last, NEXT_SOLO);
         expect(Math.abs(now - was)).toBeLessThan(0.03);
         was = now;
       }
-      expect(freedAt(1, K, rank, last)).toBeCloseTo(reachAt(1, K), 6);
+      if (k === K) expect(freedAt(1, k, rank, last)).toBeCloseTo(reachAt(1, k), 6);
+      else expect(Math.abs(freedAt(1, k, rank, last) - 1)).toBeLessThan(0.1);
     }
   });
 });
@@ -284,7 +292,7 @@ describe('in any script', () => {
         const [r0, r1] = [apart(s, b.a, b.b, 0), apart(s, b.a, b.b, 1)];
         for (let i = 0; i <= 120; i++) {
           // (Most of them within the change, half of these in the instant.)
-          const { b0, b1 } = s.phase!, t = i < 30 ? i / 30 : i < 75 ? b0 + ((b1 - b0) * (i - 30)) / 45 : b0 + (b1 - b0) * (K.snap + ((K.hit - K.snap) * (i - 75)) / 45);
+          const { b0, b1 } = s.phase!, t = i < 30 ? i / 30 : i < 75 ? b0 + ((b1 - b0) * (i - 30)) / 45 : s.slow?.length ? s.slow[0].from + ((s.slow.at(-1)!.to - s.slow[0].from) * (i - 75)) / 45 : b0 + ((b1 - b0) * (i - 75)) / 45;
           const now = apart(s, b.a, b.b, t);
           expect(now, `${key} ${k + 1} ${id} at ${t.toFixed(4)}`).toBeGreaterThan(Math.min(r0, r1) * 0.82);
           expect(now, `${key} ${k + 1} ${id} at ${t.toFixed(4)}`).toBeLessThan(Math.max(r0, r1) * 1.22);

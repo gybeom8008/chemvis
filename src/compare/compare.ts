@@ -101,6 +101,7 @@ app.innerHTML = `
       <figure>
         <figcaption>견줄 방식 <select id="left" aria-label="왼쪽에 놓을 방식">
           <option value="prev">직전 상태</option>
+          <option value="unturned">분자가 돌지 않고 미끄러지던 방식</option>
           <option value="uncoloured">색이 전자쌍과 따로 변하던 방식</option>
           <option value="unpushed">전자쌍이 저절로 풀리던 방식</option>
           <option value="together">여러 쌍이 거의 함께 움직이던 방식</option>
@@ -114,7 +115,7 @@ app.innerHTML = `
         <div id="old"></div>
       </figure>
       <figure>
-        <figcaption>검토할 방식 <small>분자가 전하의 힘에 돌고, 밀려나고, 끌려감</small>
+        <figcaption>검토할 방식 <small>반응하는 순간에도 멈추지 않고 이어짐</small>
           <span class="seg" role="group" aria-label="전하 색">전하 색
             <button data-palette="red-positive" aria-pressed="true">빨강이 +</button><button data-palette="red-negative" aria-pressed="false">빨강이 −</button>
           </span></figcaption>
@@ -138,25 +139,26 @@ const $ = <T extends HTMLElement = HTMLElement>(s: string) => app.querySelector(
 const oldStage = new Stage($('#old'));
 const newStage = new Stage($('#new'));
 const leftSel = $<HTMLSelectElement>('#left');
-// Left: the state just before the change under review (molecules slide along their ways without turning, and what is let go is not thrown off), or an older way.
+// Left: the state just before the change under review (all but the electrons stands still while a reaction is shown in slow motion), or an older way.
 const setLeft = (v: string) => {
   // (Each older way is without what came after it.)
-  const ways = ['prev', 'uncoloured', 'unpushed', 'together', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'];
+  const ways = ['prev', 'unturned', 'uncoloured', 'unpushed', 'together', 'lines-between', 'jumping', 'atonce', 'noweight', 'pairs', 'lines'];
   const which = ways.includes(v) ? v : 'prev', age = ways.indexOf(which);
   oldStage.style = which === 'lines' ? 'lines' : 'pairs';
-  oldStage.look = age <= 7 ? 'clear' : 'color';
-  oldStage.weight = oldStage.grip = age <= 6;
-  oldStage.follow = age <= 5;
-  oldStage.intact = age <= 4;
-  oldStage.pull = age <= 3 ? 'pouch' : 'lines';
-  oldStage.solo = age <= 2;
-  oldStage.flow = age <= 1;
-  oldStage.whole = age <= 0;
-  oldStage.magnet = false;
+  oldStage.look = age <= 8 ? 'clear' : 'color';
+  oldStage.weight = oldStage.grip = age <= 7;
+  oldStage.follow = age <= 6;
+  oldStage.intact = age <= 5;
+  oldStage.pull = age <= 4 ? 'pouch' : 'lines';
+  oldStage.solo = age <= 3;
+  oldStage.flow = age <= 2;
+  oldStage.whole = age <= 1;
+  oldStage.magnet = age <= 0;
+  oldStage.even = false;
   leftSel.value = which;
 };
 setLeft(new URLSearchParams(location.search).get('left') ?? 'prev');
-// Right: under review. Molecules answer to charge like magnet blocks (docs/plan/depiction.md 2.20).
+// Right: under review. Time runs on through the reaction (docs/plan/depiction.md 2.21).
 newStage.style = 'pairs';
 newStage.look = 'clear';
 

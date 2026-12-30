@@ -24,6 +24,8 @@ export interface Settings {
   palette?: 'red-positive' | 'red-negative';
   /** The heat of a reaction shown at the moment it happens (DrawOptions.heat). */
   heat?: boolean;
+  /** Whether the legend stands beside the stage where there is room for it (else it is behind its button there as well). */
+  legend?: boolean;
 }
 
 /**
@@ -32,7 +34,7 @@ export interface Settings {
  * law behind it. 'lines' is the old way (bonds as lines, curved arrows), kept for `?style=lines`.
  */
 export function compileOptions(style: Settings['style']): CompileOptions {
-  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true, intact: true, solo: true, flow: true, whole: true, magnet: true };
+  return style === 'lines' ? {} : { tight: true, tangible: true, reach: 'firm', encounter: true, instant: true, clack: true, weight: true, follow: true, intact: true, solo: true, flow: true, whole: true, magnet: true, even: true };
 }
 
 /** What the forward button does on the last step. */
@@ -71,6 +73,8 @@ export class Viewer {
   private captionKey = '';
   /** The lesson on the stage (in 학습): its own terms are not linked to it. */
   lessonShown: string | null = null;
+  /** The legend beside the stage has been put away or brought back. */
+  onLegend: ((shown: boolean) => void) | null = null;
   /** Go to a lesson (from a term's card). */
   openLesson: ((id: string) => void) | null = null;
 
@@ -134,11 +138,14 @@ export class Viewer {
     });
     this.legendBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.showLegend(this.legendPop.hidden !== false);
+      // (Where there is room for it beside the stage, it goes back there.)
+      if (getComputedStyle(this.legendSide).getPropertyValue('--beside').trim() === '1') this.legendBeside(true, e.detail === 0);
+      else this.showLegend(this.legendPop.hidden !== false);
     });
     for (const box of [this.legendPop, this.legendSide]) {
       box.addEventListener('click', (e) => {
         e.stopPropagation();
+        if ((e.target as HTMLElement).closest('.lg-hide')) return this.legendBeside(false, e.detail === 0);
         const more = (e.target as HTMLElement).closest('.lg-more');
         if (!more) return;
         const all = box.classList.toggle('show-all');
@@ -175,6 +182,7 @@ export class Viewer {
     this.bindScrub();
     this.setEnabled(false);
     this.segs.innerHTML = '<span class="seg"><i></i></span>';
+    this.root.classList.toggle('no-legend', settings.legend === false);
     this.paintLegend();
     this.player.onChange = () => this.update();
     this.player.onStepEnter = (k) => {
@@ -212,8 +220,16 @@ export class Viewer {
 
   /** The legend beside the stage, for the scene and settings as they are now. */
   paintLegend(): void {
-    this.legendSide.innerHTML = this.legendNow();
+    this.legendSide.innerHTML = `<button class="icon lg-hide" aria-label="범례 숨기기" title="범례 숨기기">${icon('close')}</button>${this.legendNow()}`;
     this.legendSide.classList.remove('show-all');
+  }
+
+  /** Put away the legend beside the stage, which then has its room, or bring it back. `focus`: by the keyboard, which goes on from there. */
+  legendBeside(shown: boolean, focus = false): void {
+    this.settings.legend = shown;
+    this.root.classList.toggle('no-legend', !shown);
+    if (focus) (shown ? this.legendSide.querySelector<HTMLElement>('.lg-hide') : this.legendBtn)?.focus();
+    this.onLegend?.(shown);
   }
 
   /** Open or close the legend behind the button; it is rebuilt from the current scene each time it opens. */

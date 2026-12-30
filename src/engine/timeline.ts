@@ -58,6 +58,18 @@ export function hopFlight(x: number, instant = false, whole = false): number {
 /** How much of its leap an electron has used, evenly in time (`x` as in hopFlight; over 1: that long since, in the same measure). */
 export const hopTurn = (x: number): number => Math.max(0, (x - HOP_WAIT) / (1 - HOP_WAIT));
 
+/**
+ * Where the i-th of `n` electrons that leave one after another is in its turn, in the measure of hopFlight and hopTurn, when the part
+ * `frac` of the change window has gone by. (A beat lies between one and the next, in which the charges can be read.)
+ * CompileOptions.even: by the step's own measure (StepAnim.leap).
+ */
+export function leapAt(step: Pick<StepAnim, 'leap'> | undefined, frac: number, i: number, n: number): number {
+  const l = step?.leap;
+  if (!l) return ((frac - i / n) * n) / 0.8;
+  const x = frac * l.n - i;
+  return x < l.wait ? (HOP_WAIT * x) / l.wait : HOP_WAIT + ((1 - HOP_WAIT) * (x - l.wait)) / (l.land - l.wait);
+}
+
 /** pairs 렌더러가 같은 원자에서 출발하는 홑전자를 차례로 보내는 진행률이다. */
 export function hopProgress(phase: { b0: number; b1: number }, index: number, count: number, t: number, instant = false, whole = false): number {
   const fraction = clamp((t - phase.b0) / Math.max(1e-9, phase.b1 - phase.b0), 0, 1);
@@ -122,6 +134,8 @@ export interface Reach {
   strain: boolean;
   recoil: number;
   ring: { amp: number; damp: number; freq: number };
+  /** (CompileOptions.even) How many times as long as the crossing of one pair the instant is. */
+  turns?: number;
 }
 
 /** The first reach: the hand goes all the way, the bond stretches by a good sixth, the atom crosses in about 0.07 s. */
@@ -155,6 +169,9 @@ export function reachOf(kind: ReachKind): Reach {
   return kind === 'firm' ? REACH_FIRM : kind === 'stiff' ? REACH_STIFF : REACH;
 }
 
+/** The profile by which everything in a step changes hands: the one of its kind, at the moments that are this step's own (StepAnim.even). */
+export const profileOf = (step: Pick<StepAnim, 'even'>, kind: ReachKind): Reach => (step.even ? { ...reachOf(kind), ...step.even } : reachOf(kind));
+
 /** How far the atom has come from its old place (0) to its new one (1); a little over 1 as it presses in and springs back. */
 export function reachAt(f: number, k: Reach = REACH): number {
   const u = clamp(f, 0, 1);
@@ -165,7 +182,7 @@ export function reachAt(f: number, k: Reach = REACH): number {
   if (u <= hit) {
     const y = (u - snap) / (hit - snap);
     // Goes on at the speed it was drawn out with, and is across in a few frames.
-    const v = ((tug * pow) / (snap - start)) * (hit - snap);
+    const v = Math.min(0.5, (((tug * pow) / (snap - start)) * (hit - snap)) / (k.turns ?? 1));
     return tug + v * y + (1 - tug - v) * Math.pow(y, 2.5);
   }
   const x = (u - hit) / (1 - hit);
@@ -236,8 +253,15 @@ export const NEXT_SOLO = 0.88;
  * The clock of the pair with place `rank` in a row that ends with place `last`: outside the instant
  * (snap to hit) it is the clock of the event; inside it the pairs go one after another, each while the
  * one before is still on its way.
+ *
+ * CompileOptions.even: it does not stop before and after its turn. The strain on it grows until its turn comes, and what
+ * follows its arrival (the last trembling) follows that, not the arrival of the last.
  */
 export function inTurn(f: number, k: Reach, rank: number, last: number, next = NEXT_AT): number {
+  if (k.turns && last > 0) {
+    const [go, there] = [momentOf(0, k, rank, last, next), momentOf(1, k, rank, last, next)];
+    return f <= k.start ? f : f < go ? k.start + ((k.snap - k.start) * (f - k.start)) / (go - k.start) : f <= there ? lerp(k.snap, k.hit, (f - go) / (there - go)) : Math.min(1, k.hit + (f - there));
+  }
   if (last <= 0 || f <= k.snap || f >= k.hit) return f;
   const y = (f - k.snap) / (k.hit - k.snap);
   return k.snap + (k.hit - k.snap) * clamp(y * (1 + last * next) - rank * next, 0, 1);
@@ -307,6 +331,12 @@ export function momentOf(x: number, k: Reach, rank: number, last: number, next =
  * atom is across, pushed off by the one and drawn by the other. `landsAt`: when it is there.
  */
 export function freedAt(f: number, k: Reach, rank: number, last: number, next = NEXT_AT): number {
+  if (k.turns) {
+    // (even: it is drawn out further and further until the bond gives, and rings when it lands.)
+    const [go, there] = [momentOf(GIVES, k, rank, last, next), landsAt(k, rank, last, next)];
+    if (f <= go) return f <= k.start ? 0 : k.tug * Math.pow((f - k.start) / (go - k.start), k.pow);
+    return f < there ? k.tug + (1 - k.tug) * Math.pow((f - go) / (there - go), 1.4) : reachAt(Math.min(1, k.hit + (f - there)), k);
+  }
   if (f <= k.snap || f >= k.hit) return reachAt(f, k);
   const x = last > 0 ? (inTurn(f, k, rank, last, next) - k.snap) / (k.hit - k.snap) : (f - k.snap) / (k.hit - k.snap);
   return k.tug + (1 - k.tug) * Math.pow(clamp((x - GIVES) / ACROSS, 0, 1), 1.4);
@@ -508,6 +538,13 @@ export interface StepAnim {
    * this profile (reachOf). Every pair of the step keeps this one clock.
    */
   instant?: ReachKind;
+  /**
+   * CompileOptions.even. The moments of that profile in this step, as parts of the change window: the instant has as much of the
+   * step as it takes to see it, and nothing has to be slowed down for it. `turns`: Reach.turns.
+   */
+  even?: { start: number; snap: number; hit: number; turns: number };
+  /** CompileOptions.even. The same for electrons that leap one after another: how many turns the window has, and the parts of each at which one leaves and is there. */
+  leap?: { n: number; wait: number; land: number };
   /** When the step has several such instants (single electrons that leap one after another): each of them. */
   strikes?: number[];
   /**
@@ -517,7 +554,7 @@ export interface StepAnim {
   chain?: number[];
   /** CompileOptions.solo. How far into the crossing of one pair the next one is set off, if not NEXT_AT. */
   next?: number;
-  /** CompileOptions.follow. The parts of the step that are shown in slow motion, and how long (s) each is seen to take. */
+  /** CompileOptions.follow. The parts of the step in which electrons change place, and how long (s) each is seen to take: in slow motion, unless that is as long as it takes anyway (CompileOptions.even). */
   slow?: { from: number; to: number; seconds: number }[];
   /** Heat given off (negative) or taken in (positive) at `strike`, in kJ per mole of this reaction. */
   heat?: number;
@@ -552,4 +589,6 @@ export interface Timeline {
   whole?: boolean;
   /** Compiled with CompileOptions.magnet: what moves is moved by a force, and turned by it. */
   magnet?: boolean;
+  /** Compiled with CompileOptions.even: time runs evenly, also while electrons change place. */
+  even?: boolean;
 }

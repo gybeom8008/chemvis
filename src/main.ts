@@ -42,6 +42,7 @@ const settings: Settings = {
   style: params.get('style') === 'lines' ? 'lines' : 'pairs',
   palette: (params.get('palette') ?? kept('palette')) === 'red-negative' ? 'red-negative' : 'red-positive',
   heat: (params.get('heat') ?? kept('heat')) !== 'off',
+  legend: kept('legend') !== 'off',
 };
 
 // (The page's own pictures, such as the small legends in the lessons, follow the drawing.)
@@ -79,6 +80,7 @@ type Tab = 'learn' | 'demo' | 'lab';
 let place: Tab = 'demo';
 
 const main = new Viewer($('main-viewer'), settings);
+main.onLegend = (shown) => keep('legend', shown ? 'on' : 'off');
 main.endAction = () => (place === 'learn' && CHAPTERS[CHAPTERS.indexOf(chapter) + 1] ? 'nextChapter' : 'restart');
 // A term in a caption leads to the lesson that teaches it (the address does the rest: route()).
 main.openLesson = (id) => {

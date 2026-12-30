@@ -11,8 +11,9 @@
  *  - how far the pouch is drawn out, and its lines with it: how strong the pull is at this moment. It grows
  *    as the two come near, and is there from the first moment on.
  *
- * It is the same for a lone pair, for a pair of a double bond (which bulges out of the side of its strand) and
- * for a single electron. The pouch gives a little and no more: it is taut, not elastic.
+ * It is the same for a lone pair and for a single electron. A pair that holds two atoms together is drawn out as a
+ * whole, like the string of a bow, and stays fast at both of them (bowedPouch). The pouch gives a little and no more:
+ * it is taut, not elastic.
  */
 import { add, clamp, fromAngle, lerp, perp, scale, smooth, type Vec } from '../util/math';
 
@@ -24,8 +25,6 @@ export interface Pulled {
   wide: number;
   /** How far up the pouch its electrons are. */
   up: number;
-  /** It comes out of the side of a strand: it narrows from its foot on. */
-  bulge?: boolean;
 }
 export interface Pull {
   /** How strong it is now (0: not at all, 1: as two that all but touch). */
@@ -82,7 +81,7 @@ export function pulledPouch(b: Pulled, p: Pull): { edge: string; fill: string; l
   const total = L + past;
   const mid: { c: Vec; a: number; s: number }[] = [];
   let at = b.foot;
-  const from = b.bulge ? 0 : b.up * 0.7;
+  const from = b.up * 0.7;
   for (let i = 0; i <= N; i++) {
     const s = (total * i) / N;
     const a = b.ang + turn * smooth(clamp((s - from) / Math.max(1, L - from), 0, 1)) * (0.25 + 0.75 * q);
@@ -96,7 +95,7 @@ export function pulledPouch(b: Pulled, p: Pull): { edge: string; fill: string; l
     const [m, n] = [mid[i], mid[i + 1]];
     return { c: { x: lerp(m.c.x, n.c.x, k), y: lerp(m.c.y, n.c.y, k) }, a: lerp(m.a, n.a, k) };
   };
-  const begin = b.bulge ? 0 : Math.max(0, b.up - 1);
+  const begin = Math.max(0, b.up - 1);
   const width = (s: number): number => {
     const e = s - (L - hw);
     const round = e <= 0 ? hw : Math.sqrt(Math.max(0, hw * hw - e * e));
@@ -111,7 +110,7 @@ export function pulledPouch(b: Pulled, p: Pull): { edge: string; fill: string; l
   // (Closer together toward the end, where it is round when nothing pulls.)
   const stops = [...Array(M + 1)].map((_, i) => L * (1 - Math.pow(1 - i / M, 1.7)));
   const w0 = width(0);
-  const heel = b.bulge ? [] : [0.15, 0.35, 0.5, 0.65, 0.85].map((x) => add(b.foot, add(scale(u, -w0 * Math.sin(Math.PI * x)), scale(perp(u), w0 * Math.cos(Math.PI * x)))));
+  const heel = [0.15, 0.35, 0.5, 0.65, 0.85].map((x) => add(b.foot, add(scale(u, -w0 * Math.sin(Math.PI * x)), scale(perp(u), w0 * Math.cos(Math.PI * x)))));
   const path = [...stops.map((s) => side(s, -width(s))), ...stops.reverse().map((s) => side(s, width(s))), ...heel];
   const d = `M${path.map((v) => `${f1(v.x)} ${f1(v.y)}`).join('L')}`;
   const tip = point(L).c;
@@ -145,6 +144,55 @@ export function pulledPouch(b: Pulled, p: Pull): { edge: string; fill: string; l
     fill: `<defs>${grad(p.id, fill)}</defs><path class="pouch sucked${p.cls}" data-lines="${p.lines}" data-way="${wayOf(b.foot, tip)}" d="${d}Z" style="stroke:none;fill:url(#${p.id})" opacity="${f2(p.op)}"/>`,
     lines: strokes.join(''),
     up: sub2(point(b.up + GIVE_UP * p.f).c, heart),
+  };
+}
+
+/** How far (px) the middle of a pair that two atoms hold is drawn out, under the strongest pull. */
+const BOW = 11;
+/** How much of that its inner side goes along. */
+const ALONG = 0.45;
+/**
+ * A pair that two atoms hold (a strand of a double or triple bond), under the pull. It has no free end that could narrow and come open: it
+ * is held at both of its ends and drawn in the middle, so all of it bends to the other atom, as a string does that is drawn, or a sail
+ * in the wind. Nothing sticks out of its side: from the one atom to the other its edge is one even curve. Its lines run across it,
+ * side by side, the way it is drawn.
+ */
+export function bowedPouch(b: { from: Vec; to: Vec; ang: number; wide: number; /** How far its middle stands out as it is. */ lift?: number }, p: Pull): { edge: string; fill: string; lines: string; up: Vec } {
+  const hw = b.wide / 2, n = fromAngle(b.ang), v = sub2(b.to, b.from), len = Math.max(1, Math.hypot(v.x, v.y)), u = scale(v, 1 / len);
+  const q = Math.pow(clamp(p.f, 0, 1), 0.6), heart = add(b.from, scale(v, 0.5));
+  const t = sub2(p.to, heart), [far, aside] = [t.x * n.x + t.y * n.y, t.x * u.x + t.y * u.y];
+  const room = Math.max(0, Math.hypot(far, aside) - p.rim - hw - 1), out = Math.min(BOW * p.f, room), past = clamp(room - out - 1.5, 0, 0.72 * PAST * p.f);
+  // (Furthest out a little to the side on which the other atom is.)
+  const top = clamp(aside / Math.max(20, far), -1, 1) * 0.3 * q;
+  const arch = (x: number) => { const d = (x - top) / (x < top ? 1 + top : 1 - top); return 1 - d * d; };
+  const at = (x: number, k: number): Vec => add(add(heart, scale(u, (x * len) / 2)), scale(n, k));
+  const lift = b.lift ?? 0, outer = (x: number) => hw + (lift + out) * arch(x), inner = (x: number) => -hw + (b.lift === undefined ? ALONG * out : 0) * arch(x);
+  const M = 18, xs = [...Array(M + 1)].map((_, i) => (2 * i) / M - 1);
+  const cap = (x: number) => [0.15, 0.35, 0.5, 0.65, 0.85].map((a) => add(at(x, 0), add(scale(u, x * hw * Math.sin(Math.PI * a)), scale(n, x * hw * Math.cos(Math.PI * a)))));
+  const path = [...xs.map((x) => at(x, outer(x))), ...cap(1), ...[...xs].reverse().map((x) => at(x, inner(x))), ...cap(-1)];
+  const d = `M${path.map((w) => `${f1(w.x)} ${f1(w.y)}`).join('L')}Z`;
+  const apex = at(top, outer(top)), foot = at(top, 0), end = at(top, outer(top) + past);
+  const [fill, edge] = [tinted('pouch', p.tint), tinted('pouch-edge', p.tint)];
+  const along = (id: string, to: Vec, stops: string) => `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f1(foot.x)}" y1="${f1(foot.y)}" x2="${f1(to.x)}" y2="${f1(to.y)}">${stops}</linearGradient>`;
+  const stop = (o: number, colour: string, op: number) => `<stop offset="${o}" style="stop-color:${colour}" stop-opacity="${f2(op)}"/>`;
+  // Its lines: from its middle line out over its edge, longest in the middle.
+  const way = n.x * t.y - n.y * t.x, lean = clamp(Math.atan2(way, far), -0.6, 0.6) * 0.7, w = { x: n.x * Math.cos(lean) - n.y * Math.sin(lean), y: n.x * Math.sin(lean) + n.y * Math.cos(lean) }, across = perp(w);
+  const strokes: string[] = [], [dark, light] = [`${p.id}d`, `${p.id}l`];
+  const blade = (k: number, a: number, z: number, thick: number, cls: string, paint: string) => {
+    const x = clamp(top * 0.6 + k * Math.min(0.62, 15 / (len / 2)), -0.9, 0.9), long = outer(x) + past * z - a;
+    if (long < 0.6) return;
+    const from = at(x, a), pts = [0, 0.25, 0.5, 0.72, 0.88, 1].map((y) => ({ c: add(from, scale(w, long * y)), w: thick * (y < 0.72 ? 0.12 + 0.88 * (y / 0.72) : 1 - ((y - 0.72) / 0.28) * 0.9) }));
+    strokes.push(`<path class="speed${cls}" d="M${[...pts.map((y) => add(y.c, scale(across, -y.w))), ...[...pts].reverse().map((y) => add(y.c, scale(across, y.w)))].map((y) => `${f2(y.x)} ${f2(y.y)}`).join('L')}Z" style="fill:url(#${paint})" opacity="${f2(q * p.op)}"/>`);
+  };
+  const laneOf = (i: number) => (p.lines > 1 ? (2 * i) / (p.lines - 1) - 1 : 0);
+  for (let i = 0; i + 1 < p.lines; i++) blade((laneOf(i) + laneOf(i + 1)) / 2, 1, 0.1, 0.5, ' light', light);
+  for (let i = 0; i < p.lines; i++) blade(laneOf(i), -2, 1 - 0.75 * laneOf(i) ** 2, 0.72, '', dark);
+  if (strokes.length) strokes.unshift(`<defs>${along(dark, end, [[0, 0], [0.3, 0.35], [0.6, 0.85], [0.8, 0.8], [1, 0.25]].map(([o, op]) => stop(o, 'var(--pouch-hot-edge)', op)).join(''))}${along(light, end, [[0, 0], [0.4, 0.75], [0.8, 0.9], [1, 0]].map(([o, op]) => stop(o, 'var(--pouch-ridge, #fff)', op)).join(''))}</defs>`);
+  return {
+    edge: `<defs>${along(`${p.id}e`, apex, stop(0.45, edge, 1) + stop(1, edge, 1 - 0.55 * q))}</defs><path class="pedge sucked${p.cls}" d="${d}" style="fill:none;stroke:url(#${p.id}e);stroke-width:2.6px;stroke-linejoin:round" opacity="${f2(p.op)}"/>`,
+    fill: `<defs>${along(p.id, apex, stop(0.45, fill, 1) + stop(1, fill, 1 - 0.45 * q))}</defs><path class="pouch sucked bowed${p.cls}" data-lines="${p.lines}" data-way="${wayOf(foot, apex)}" d="${d}" style="stroke:none;fill:url(#${p.id})" opacity="${f2(p.op)}"/>`,
+    lines: strokes.join(''),
+    up: scale(n, 0.72 * out),
   };
 }
 

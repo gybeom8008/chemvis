@@ -531,6 +531,21 @@ test('the legend: beside the stage while there is room, behind its button when t
   await expect(side).not.toContainText('열이 나올 때');
   await page.locator('#view-pop [data-heat]').check();
   await page.mouse.click(5, 400);
+  // It can be put away: the stage has its room, and it stays away on the next visit.
+  const stage = page.locator('#main-viewer .stage-box');
+  const small = (await stage.boundingBox())!.width;
+  await side.getByRole('button', { name: '범례 숨기기' }).click();
+  await expect(side).toBeHidden();
+  expect((await stage.boundingBox())!.width).toBeGreaterThan(small + 180);
+  await page.reload();
+  await expect(btn).toBeVisible();
+  await expect(side).toBeHidden();
+  // Its button on the stage brings it back to its place.
+  await btn.click();
+  await expect(side).toBeVisible();
+  await expect(btn).toBeHidden();
+  await expect(pop).toBeHidden();
+  expect((await stage.boundingBox())!.width).toBeCloseTo(small, 0);
   // Narrow: behind the button.
   await page.setViewportSize({ width: 700, height: 720 });
   await expect(side).toBeHidden();
